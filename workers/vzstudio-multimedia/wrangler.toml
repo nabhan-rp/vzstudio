@@ -59,4 +59,5 @@ max_instances = 2
 [vars]
 APP_URL = "https://studio.vz.gay/multimedia"
 TEMP_RETENTION_SECONDS = "10800"
+R2_CDN_URL = "https://studio.vz.cdn.jajanserver.biz.id"
 FFMPEG_ROUTING_MODE = "auto_rotate_hybrid"

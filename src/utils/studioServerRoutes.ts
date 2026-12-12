@@ -515,10 +515,12 @@ export function mountStudioBackendAndWebSockets(app: Express, httpServer: HttpSe
 
   // ── 2. Headless `media.vz.gay/*` Temp Media Preview & Handoff APIs ──────────
   app.get('/api/v1/media/health', (_req: Request, res: Response) => {
+    const r2CdnBase = (process.env.R2_CDN_URL || 'https://studio.vz.cdn.jajanserver.biz.id').replace(/\/+$/, '');
     res.json({
       ok: true,
       service: 'vzmedia',
       domain: 'media.vz.gay',
+      r2CdnUrl: r2CdnBase,
       ui: false,
       activeTempObjects: tempMediaStore.size,
       retentionHours: 3,
@@ -568,11 +570,13 @@ export function mountStudioBackendAndWebSockets(app: Express, httpServer: HttpSe
     });
 
     const origin = `${req.protocol}://${req.get('host')}`;
+    const r2CdnBase = (process.env.R2_CDN_URL || 'https://studio.vz.cdn.jajanserver.biz.id').replace(/\/+$/, '');
     res.status(201).json({
       ok: true,
       token,
       previewUrl: `${origin}/media/p/${token}`,
       canonicalMediaUrl: `https://media.vz.gay/p/${token}`,
+      r2CdnUrl: `${r2CdnBase}/temp/${token}`,
       mimeType,
       sizeBytes: buffer.byteLength,
       expiresAt: new Date(now + TEMP_TTL_MS).toISOString(),

@@ -1,13 +1,10 @@
 # ==============================================================================
-# VZ Convert (convert.vz.gay) — Container 2: Images/RAW, Vector, Fonts & Archives
-# Slimmed (~500 MB unpacked) to fit cleanly inside Cloudflare `lite` (2 GB disk):
-#   - Images & Camera RAW (51): ImageMagick + libheif (HEIC/HEIF/AVIF) + libjxl (JXL)
-#     + LibRaw/dcraw (CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2/PEF/3FR/X3F/IIQ) + WebP
-#     + icnsutils (ICNS) + MuPDF (XPS) + Ghostscript (PS/EPS)
-#   - Vector: librsvg2 (rsvg-convert for SVG/SVGZ -> PNG/PDF/PS/EPS) + ImageMagick/GS
-#   - Fonts (5): FontForge headless (`fontforge-nox`) + woff2 + python3-fonttools/brotli
-#   - Archives (39): p7zip-full + unar (RAR/ACE/ALZ/DMG/ISO/LHA) + tar/gzip/bzip2/
-#     xz-utils/lzop/lzip/ncompress/cpio/cabextract/rpm2cpio/binutils(ar)/arj/zip/zstd
+# VZ Media Studio (studio.vz.gay · photo.vz.gay) — Container 2: Photo RAW, Design Raster, Vector & Bundle Worker
+# Powers heavy offload for `vzstudio-design` & `vzphotos` (~500 MB unpacked, fits Cloudflare `lite` & Azure 0.25 vCPU):
+#   - Images & Camera RAW: ImageMagick + libheif (HEIC/HEIF/AVIF) + libjxl (JXL)
+#     + LibRaw/dcraw (CR2/CR3/NEF/ARW/DNG/RAF/ORF/RW2) + WebP + ExifTool GPS privacy strip
+#   - Vector & Fonts: librsvg2 (rsvg-convert for SVG -> PNG/PDF/EPS) + FontForge/woff2
+#   - Project Bundles: .vzstudio / zip / 7z / tar / zstd packaging & extraction
 # ==============================================================================
 FROM debian:bookworm-slim
 
@@ -230,7 +227,8 @@ const server = http.createServer(async (req, res) => {
     res.end(
       JSON.stringify({
         ok: true,
-        container: 'media-raw-vector-cad-fonts-archive',
+        service: 'vzstudio-asset',
+        container: 'studio-design-photo-raw',
         binaries: [
           'convert',
           'heif-convert',
@@ -242,11 +240,13 @@ const server = http.createServer(async (req, res) => {
           'fontforge',
           'woff2_compress',
           'woff2_decompress',
+          'exiftool',
           '7z',
           'unar',
           'tar',
           'zstd',
         ],
+        scaleToZeroReady: true,
       })
     );
     return;
@@ -683,7 +683,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[VZ Media/RAW/Vector/CAD/Font/Archive Container] listening on :${PORT}`);
+  console.log(`[VZ Studio Design/Photo/RAW Asset Container] listening on :${PORT}`);
 });
 EOF
 

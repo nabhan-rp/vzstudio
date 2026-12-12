@@ -36,6 +36,7 @@ export interface StudioWorkerEnv {
   MEDIA_WORKER_URL?: string;
   MEDIA_WORKER_SECRET?: string;
   TEMP_RETENTION_SECONDS?: string;
+  R2_CDN_URL?: string;
 }
 
 export type WorkerPresetMode = 'studio-hub' | 'multimedia' | 'design' | 'mixer' | 'photo' | 'media';
@@ -231,12 +232,14 @@ export async function handleHeadlessMediaRequest(
       httpMetadata: { contentType },
     });
     const ttlSec = Math.max(300, Number(env.TEMP_RETENTION_SECONDS || 10800));
+    const r2CdnBase = (env.R2_CDN_URL || 'https://studio.vz.cdn.jajanserver.biz.id').replace(/\/+$/, '');
     return Response.json(
       {
         ok: true,
         token,
         previewUrl: `https://media.vz.gay/p/${token}`,
         directUrl: `https://media.vz.gay/o/${token}`,
+        r2CdnUrl: `${r2CdnBase}/temp/${token}`,
         expiresAt: new Date(Date.now() + ttlSec * 1000).toISOString(),
       },
       { status: 201 }

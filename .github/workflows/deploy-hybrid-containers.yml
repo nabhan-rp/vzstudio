@@ -1,20 +1,21 @@
-name: Deploy Smart Hybrid Containers (GHCR + Azure Container Apps + Cloudflare)
+name: Deploy VZ Media Studio Hybrid Containers (GHCR + Azure Container Apps + 6 CF Workers)
 
 on:
   workflow_dispatch:
     inputs:
       deploy_azure:
-        description: 'Update Azure Container Apps revisions after pushing to GHCR'
+        description: 'Roll out Azure Container Apps (vzstudio-media & vzstudio-asset, minReplicas=0)'
         required: false
         default: 'true'
       deploy_cloudflare:
-        description: 'Deploy Cloudflare Worker & CF Containers via Wrangler'
+        description: 'Deploy all 6 VZ Media Studio Cloudflare Workers via Wrangler'
         required: false
         default: 'false'
   push:
     branches: [main]
     paths:
-      - 'containers/**'
+      - 'containers/motion-ffmpeg/**'
+      - 'containers/media-raw-archive/**'
       - 'infra/azure/**'
       - '.github/workflows/deploy-hybrid-containers.yml'
 
@@ -28,7 +29,7 @@ env:
 
 jobs:
   build-and-push-ghcr:
-    name: Build & Push 4 Modular Containers to Free GHCR
+    name: Build & Push 2 Studio Containers (media, asset) to Free GHCR
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -37,12 +38,6 @@ jobs:
           - pool: media
             context: ./containers/motion-ffmpeg
             dockerfile: ./containers/motion-ffmpeg/Dockerfile
-          - pool: niche
-            context: ./containers/niche-ebook-vector-cad
-            dockerfile: ./containers/niche-ebook-vector-cad/Dockerfile
-          - pool: office
-            context: ./containers/office-pdf
-            dockerfile: ./containers/office-pdf/Dockerfile
           - pool: asset
             context: ./containers/media-raw-archive
             dockerfile: ./containers/media-raw-archive/Dockerfile
@@ -61,7 +56,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Compute lowercase image name
+      - name: Compute lowercase GHCR image name
         id: meta
         run: |
           OWNER_LC="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
@@ -82,7 +77,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   update-azure-container-apps:
-    name: Roll Out Azure Container Apps (minReplicas=0)
+    name: Roll Out VZ Studio Azure Container Apps (minReplicas=0)
     needs: build-and-push-ghcr
     if: github.event_name == 'push' || inputs.deploy_azure == 'true'
     runs-on: ubuntu-latest
@@ -95,25 +90,29 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
-      - name: Update all 4 Consumption Container Apps with fresh GHCR SHA
+      - name: Update VZ Studio Consumption Container Apps (media & asset)
         if: vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
         run: |
           OWNER_LC="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
           REPO_LC="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
-          RG="${AZURE_RESOURCE_GROUP:-rg-vzconvert-hybrid-id}"
-          for pool in media niche office asset; do
+          RG="${AZURE_RESOURCE_GROUP:-rg-vzstudio-hybrid-id}"
+          PREFIX="${AZURE_APP_PREFIX:-vzstudio}"
+          REV_SUFFIX="r$(date -u +%y%m%d%H%M%S)-${GITHUB_SHA:0:7}"
+          for pool in media asset; do
             az containerapp update \
-              --name "vzconvert-${pool}" \
+              --name "${PREFIX}-${pool}" \
               --resource-group "${RG}" \
               --image "ghcr.io/${OWNER_LC}/${REPO_LC}-${pool}:${GITHUB_SHA}" \
+              --revision-suffix "${REV_SUFFIX}" \
               --min-replicas 0 \
               --output none
           done
         env:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+          AZURE_APP_PREFIX: ${{ vars.AZURE_APP_PREFIX }}
 
-  deploy-cloudflare-worker:
-    name: Deploy Cloudflare Worker & Containers
+  deploy-cloudflare-workers:
+    name: Deploy 6 VZ Media Studio Cloudflare Workers
     needs: build-and-push-ghcr
     if: inputs.deploy_cloudflare == 'true'
     runs-on: ubuntu-latest
@@ -125,14 +124,51 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
-      - name: Install & Build SPA
+      - name: Install & Build Pure React Multi-Slug SPA
         run: |
           npm ci
           npm run build
 
-      - name: Deploy via Wrangler
+      - name: Deploy Worker 1 — vzmedia (media.vz.gay/* headless)
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c workers/vzmedia/wrangler.toml
+
+      - name: Deploy Worker 2 — vzstudio (studio.vz.gay/* hub & DO host)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c wrangler.toml
+
+      - name: Deploy Worker 3 — vzstudio-multimedia (studio.vz.gay/multimedia/*)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c workers/vzstudio-multimedia/wrangler.toml
+
+      - name: Deploy Worker 4 — vzstudio-design (studio.vz.gay/design/*)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c workers/vzstudio-design/wrangler.toml
+
+      - name: Deploy Worker 5 — vzstudio-mixer (studio.vz.gay/mixer/*)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c workers/vzstudio-mixer/wrangler.toml
+
+      - name: Deploy Worker 6 — vzphotos (photo.vz.gay/* & photos.vz.gay/*)
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy -c workers/vzphotos/wrangler.toml

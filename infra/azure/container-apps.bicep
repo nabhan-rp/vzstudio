@@ -1,6 +1,10 @@
 // ==============================================================================
-// VZ Convert (convert.vz.gay) — Azure Container Apps Consumption Bicep Template
+// VZ Media Studio (studio.vz.gay · media.vz.gay · photo.vz.gay)
+// Azure Container Apps Consumption Bicep Template
 // Zero-ACR (pulls directly from free ghcr.io) · Strict minReplicas: 0 ($0 idle)
+// 2 Focused Studio Pools:
+//   1. vzstudio-media (FFmpeg + SoX + FluidSynth — 2.0 vCPU / 4 GiB, port 8081)
+//   2. vzstudio-asset (ImageMagick + LibRaw + HEIF/JXL + librsvg2 + ExifTool — 0.25 vCPU / 0.5 GiB, port 8082)
 // Region recommendation: indonesiacentral (Jakarta, ~5-15ms to Indonesia & CF CGK PoP)
 // Allowed Azure for Students regions: indonesiacentral, malaysiawest, eastasia, japaneast, indiasouthcentral
 // ==============================================================================
@@ -11,13 +15,13 @@ param location string = resourceGroup().location
 @description('GitHub owner/org hosting the GHCR container images (lowercase)')
 param githubOwner string
 
-@description('GitHub repository name (lowercase)')
-param githubRepo string = 'vzconvert'
+@description('GitHub repository name hosting VZ Media Studio (lowercase)')
+param githubRepo string = 'vzstudio'
 
 @description('Container image tag pushed by GitHub Actions')
 param imageTag string = 'latest'
 
-@description('Shared Bearer secret verified by all 4 container apps (matches Cloudflare MEDIA_WORKER_SECRET)')
+@description('Shared Bearer secret verified by VZ Studio container apps (matches Cloudflare MEDIA_WORKER_SECRET)')
 @secure()
 param mediaWorkerSecret string
 
@@ -30,12 +34,15 @@ param callbackHmacSecret string
 param ghcrToken string = ''
 
 @description('Environment prefix')
-param namePrefix string = 'vzconvert'
+param namePrefix string = 'vzstudio'
+
+@description('R2 temporary media Custom CDN URL')
+param r2CdnUrl string = 'https://studio.vz.cdn.jajanserver.biz.id'
 
 var ghcrBase = 'ghcr.io/${toLower(githubOwner)}/${toLower(githubRepo)}'
 var usePrivateGhcr = !empty(ghcrToken)
 
-// Minimal Log Analytics workspace (30-day retention, PerGB2018 free allowance)
+// Minimal Log Analytics workspace (30-day retention, daily cap 100 MB to protect Edu credit)
 resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
   name: '${namePrefix}-logs'
   location: location
@@ -45,7 +52,7 @@ resource logAnalytics 'Microsoft.OperationalInsights/workspaces@2023-09-01' = {
     }
     retentionInDays: 30
     workspaceCapping: {
-      dailyQuotaGb: json('0.1') // Cap daily log ingestion at 100 MB so logs never burn Edu credit
+      dailyQuotaGb: json('0.1')
     }
   }
 }
@@ -71,7 +78,7 @@ resource containerEnv 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-// ── 1. Media & FFmpeg Pool (Smart Hybrid Rotation · 2.0 vCPU / 4 GiB · minReplicas: 0) ──
+// ── 1. Studio Media & FFmpeg Pool (`vzstudio-multimedia` + `vzstudio-mixer` offload) ──
 resource mediaApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: '${namePrefix}-media'
   location: location
@@ -118,6 +125,7 @@ resource mediaApp 'Microsoft.App/containerApps@2024-03-01' = {
           env: [
             { name: 'PORT', value: '8081' }
             { name: 'ALLOW_CF_INTERNAL_CONTAINER', value: '0' }
+            { name: 'R2_CDN_URL', value: r2CdnUrl }
             { name: 'MEDIA_WORKER_SECRET', secretRef: 'media-worker-secret' }
             { name: 'CALLBACK_HMAC_SECRET', secretRef: 'callback-hmac-secret' }
           ]
@@ -149,163 +157,7 @@ resource mediaApp 'Microsoft.App/containerApps@2024-03-01' = {
   }
 }
 
-// ── 2. Specialized Niche Pool: Calibre + Inkscape + GNU LibreDWG (1.0 vCPU / 2 GiB · minReplicas: 0) ──
-resource nicheApp 'Microsoft.App/containerApps@2024-03-01' = {
-  name: '${namePrefix}-niche'
-  location: location
-  properties: {
-    managedEnvironmentId: containerEnv.id
-    workloadProfileName: 'Consumption'
-    configuration: {
-      activeRevisionsMode: 'Single'
-      secrets: usePrivateGhcr
-        ? [
-            { name: 'media-worker-secret', value: mediaWorkerSecret }
-            { name: 'callback-hmac-secret', value: callbackHmacSecret }
-            { name: 'ghcr-token', value: ghcrToken }
-          ]
-        : [
-            { name: 'media-worker-secret', value: mediaWorkerSecret }
-            { name: 'callback-hmac-secret', value: callbackHmacSecret }
-          ]
-      registries: usePrivateGhcr
-        ? [
-            {
-              server: 'ghcr.io'
-              username: toLower(githubOwner)
-              passwordSecretRef: 'ghcr-token'
-            }
-          ]
-        : null
-      ingress: {
-        external: true
-        targetPort: 8083
-        transport: 'auto'
-        allowInsecure: false
-      }
-    }
-    template: {
-      containers: [
-        {
-          name: 'niche-ebook-vector-cad'
-          image: '${ghcrBase}-niche:${imageTag}'
-          resources: {
-            cpu: json('1.0')
-            memory: '2Gi'
-          }
-          env: [
-            { name: 'PORT', value: '8083' }
-            { name: 'ALLOW_CF_INTERNAL_CONTAINER', value: '0' }
-            { name: 'MEDIA_WORKER_SECRET', secretRef: 'media-worker-secret' }
-            { name: 'CALLBACK_HMAC_SECRET', secretRef: 'callback-hmac-secret' }
-          ]
-          probes: [
-            {
-              type: 'Startup'
-              httpGet: { path: '/health', port: 8083 }
-              initialDelaySeconds: 2
-              periodSeconds: 5
-            }
-          ]
-        }
-      ]
-      scale: {
-        minReplicas: 0
-        maxReplicas: 2
-        rules: [
-          {
-            name: 'http-concurrency'
-            http: {
-              metadata: {
-                concurrentRequests: '1'
-              }
-            }
-          }
-        ]
-      }
-    }
-  }
-}
-
-// ── 3. Office & OCR Overflow Pool: LibreOffice + Tesseract OCR + Pandoc (0.5 vCPU / 1 GiB · minReplicas: 0) ──
-resource officeApp 'Microsoft.App/containerApps@2024-03-01' = {
-  name: '${namePrefix}-office'
-  location: location
-  properties: {
-    managedEnvironmentId: containerEnv.id
-    workloadProfileName: 'Consumption'
-    configuration: {
-      activeRevisionsMode: 'Single'
-      secrets: usePrivateGhcr
-        ? [
-            { name: 'media-worker-secret', value: mediaWorkerSecret }
-            { name: 'callback-hmac-secret', value: callbackHmacSecret }
-            { name: 'ghcr-token', value: ghcrToken }
-          ]
-        : [
-            { name: 'media-worker-secret', value: mediaWorkerSecret }
-            { name: 'callback-hmac-secret', value: callbackHmacSecret }
-          ]
-      registries: usePrivateGhcr
-        ? [
-            {
-              server: 'ghcr.io'
-              username: toLower(githubOwner)
-              passwordSecretRef: 'ghcr-token'
-            }
-          ]
-        : null
-      ingress: {
-        external: true
-        targetPort: 8080
-        transport: 'auto'
-        allowInsecure: false
-      }
-    }
-    template: {
-      containers: [
-        {
-          name: 'office-pdf'
-          image: '${ghcrBase}-office:${imageTag}'
-          resources: {
-            cpu: json('0.5')
-            memory: '1Gi'
-          }
-          env: [
-            { name: 'PORT', value: '8080' }
-            { name: 'ALLOW_CF_INTERNAL_CONTAINER', value: '0' }
-            { name: 'MEDIA_WORKER_SECRET', secretRef: 'media-worker-secret' }
-            { name: 'CALLBACK_HMAC_SECRET', secretRef: 'callback-hmac-secret' }
-          ]
-          probes: [
-            {
-              type: 'Startup'
-              httpGet: { path: '/health', port: 8080 }
-              initialDelaySeconds: 2
-              periodSeconds: 5
-            }
-          ]
-        }
-      ]
-      scale: {
-        minReplicas: 0
-        maxReplicas: 4
-        rules: [
-          {
-            name: 'http-concurrency'
-            http: {
-              metadata: {
-                concurrentRequests: '2'
-              }
-            }
-          }
-        ]
-      }
-    }
-  }
-}
-
-// ── 4. Asset, RAW & Archive Overflow Pool: ImageMagick + LibRaw + 7z (0.25 vCPU / 0.5 GiB · minReplicas: 0) ──
+// ── 2. Studio Design & Photo RAW Asset Pool (`vzstudio-design` + `vzphotos` offload) ──
 resource assetApp 'Microsoft.App/containerApps@2024-03-01' = {
   name: '${namePrefix}-asset'
   location: location
@@ -352,6 +204,7 @@ resource assetApp 'Microsoft.App/containerApps@2024-03-01' = {
           env: [
             { name: 'PORT', value: '8082' }
             { name: 'ALLOW_CF_INTERNAL_CONTAINER', value: '0' }
+            { name: 'R2_CDN_URL', value: r2CdnUrl }
             { name: 'MEDIA_WORKER_SECRET', secretRef: 'media-worker-secret' }
             { name: 'CALLBACK_HMAC_SECRET', secretRef: 'callback-hmac-secret' }
           ]
@@ -384,6 +237,4 @@ resource assetApp 'Microsoft.App/containerApps@2024-03-01' = {
 }
 
 output mediaWorkerUrl string = 'https://${mediaApp.properties.configuration.ingress.fqdn}'
-output nicheWorkerUrl string = 'https://${nicheApp.properties.configuration.ingress.fqdn}'
-output officeWorkerUrl string = 'https://${officeApp.properties.configuration.ingress.fqdn}'
 output assetWorkerUrl string = 'https://${assetApp.properties.configuration.ingress.fqdn}'

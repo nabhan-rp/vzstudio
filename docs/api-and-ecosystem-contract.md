@@ -25,8 +25,8 @@ Meskipun berbasis React SPA murni (bukan Next.js atau PHP tradisional), router i
   - Di lokal (`server.ts`): dilayani oleh `ws` WebSocketServer dengan sinkronisasi *presence*, kursor, dan *state patch* per ruangan.
 
 ### B. Gateway Media Sementara (`vzmedia` — `media.vz.gay/*`)
-- `GET /api/v1/media/health` — Cek kesehatan worker `vzmedia` (`ui: false`, jumlah objek sementara aktif, `retentionHours: 3`).
-- `POST /api/v1/media/temp-upload` — Menyimpan media sementara berbatas ukuran & tipe MIME (auto-hapus maks. 3 jam), mengembalikan `previewUrl` dan `canonicalMediaUrl` (`https://media.vz.gay/p/<token>`).
+- `GET /api/v1/media/health` — Cek kesehatan worker `vzmedia` (`ui: false`, `r2CdnUrl: https://studio.vz.cdn.jajanserver.biz.id`, jumlah objek sementara aktif, `retentionHours: 3`).
+- `POST /api/v1/media/temp-upload` — Menyimpan media sementara berbatas ukuran & tipe MIME (auto-hapus maks. 3 jam), mengembalikan `previewUrl`, `canonicalMediaUrl` (`https://media.vz.gay/p/<token>`), dan `r2CdnUrl` (`https://studio.vz.cdn.jajanserver.biz.id/temp/<token>`).
 - `GET /media/p/:token` (atau `GET /p/:token` pada host `media.vz.gay`) — Menyajikan biner media sementara dengan header `X-Content-Type-Options: nosniff` dan `Cache-Control: public, max-age=1800`.
 
 ### C. Platform Foto Mandiri & Pencarian Web (`vzphotos` — `photo.vz.gay/*`)

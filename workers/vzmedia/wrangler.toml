@@ -32,4 +32,5 @@ crons = ["*/15 * * * *"]
 [vars]
 APP_URL = "https://media.vz.gay"
 TEMP_RETENTION_SECONDS = "10800"
+R2_CDN_URL = "https://studio.vz.cdn.jajanserver.biz.id"
 VIDEO_SERVICE_ORIGIN = "https://video.vz.gay"

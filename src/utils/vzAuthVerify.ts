@@ -708,6 +708,7 @@ export function buildContentSecurityPolicyHeader(allowLocalDev = false): string 
     'https://myaccount.vz.gay',
     'https://*.vz.gay',
     'wss://*.vz.gay',
+    'https://studio.vz.cdn.jajanserver.biz.id',
     'https://convert.vz.cdn.jajanserver.biz.id',
     'https://*.r2.cloudflarestorage.com',
   ];
@@ -722,7 +723,7 @@ export function buildContentSecurityPolicyHeader(allowLocalDev = false): string 
     "img-src 'self' data: blob: https:",
     `connect-src ${connectSources.join(' ')}`,
     "frame-src 'self' https://accounts.vz.gay https://myaccount.vz.gay https://*.vz.gay",
-    "media-src 'self' blob: data: https://*.vz.gay",
+    "media-src 'self' blob: data: https://*.vz.gay https://studio.vz.cdn.jajanserver.biz.id",
     "worker-src 'self' blob:",
     "object-src 'none'",
     "base-uri 'self'",

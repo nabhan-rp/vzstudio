@@ -1,10 +1,8 @@
 # ==============================================================================
-# VZ Convert (convert.vz.gay) — Container 3: Video & Audio Media Worker (FFmpeg + SoX + FluidSynth)
-# Covers:
-#   - Video (28): MP4, WebM, MKV, MOV, AVI, FLV, WMV, TS, M2TS, MTS, MXF, VOB, OGV, RMVB, etc.
-#   - Audio (21): MP3, WAV, FLAC, AAC, M4A, M4B, OPUS, OGA, AC3, AIFF, AMR, AU, CAF, WMA,
-#     VOC, WEBA (via FFmpeg + SoX), plus SoundFont SF2 rendering (via FluidSynth)
-# Deployable on Cloudflare Containers OR Azure Container Apps (scale-to-zero) OR portable VPS.
+# VZ Media Studio (studio.vz.gay · media.vz.gay) — Container 1: Video & Audio Render Worker (FFmpeg + SoX + FluidSynth)
+# Powers heavy offload for `vzstudio-multimedia` (timeline export, split/merge, HLS prep for video.vz.gay)
+# and `vzstudio-mixer` (high-bitrate audio mastering, SoX FX & SoundFont SF2 rendering).
+# Deployable on Cloudflare Containers OR Azure Container Apps (scale-to-zero, minReplicas: 0) OR portable VPS.
 # ==============================================================================
 FROM node:22-bookworm-slim
 
@@ -223,7 +221,8 @@ const server = http.createServer(async (req, res) => {
     res.end(
       JSON.stringify({
         ok: true,
-        container: 'media-video-audio',
+        service: 'vzstudio-media',
+        container: 'studio-multimedia-ffmpeg',
         binaries: ['ffmpeg', 'ffprobe', 'sox', 'fluidsynth'],
         scaleToZeroReady: true,
       })
@@ -738,7 +737,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[VZ Media FFmpeg/SoX Worker] listening on :${PORT}`);
+  console.log(`[VZ Studio Media FFmpeg/SoX Worker] listening on :${PORT}`);
 });
 EOF
 
