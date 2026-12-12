@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180" fill="none">
+  <defs>
+    <linearGradient id="vzAppleGrad" x1="0" y1="0" x2="180" y2="180" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="50%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+  <rect width="180" height="180" rx="40" fill="url(#vzAppleGrad)" />
+  <path d="M110 38H144M144 38L134 28M144 38L134 48" stroke="#BFDBFE" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M144 55H110M110 55L120 45M110 55L120 65" stroke="#93C5FD" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M35 68L58 132L81 68" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M96 76H141L96 132H143" stroke="#FFFFFF" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

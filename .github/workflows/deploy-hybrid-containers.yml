@@ -1,0 +1,138 @@
+name: Deploy Smart Hybrid Containers (GHCR + Azure Container Apps + Cloudflare)
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy_azure:
+        description: 'Update Azure Container Apps revisions after pushing to GHCR'
+        required: false
+        default: 'true'
+      deploy_cloudflare:
+        description: 'Deploy Cloudflare Worker & CF Containers via Wrangler'
+        required: false
+        default: 'false'
+  push:
+    branches: [main]
+    paths:
+      - 'containers/**'
+      - 'infra/azure/**'
+      - '.github/workflows/deploy-hybrid-containers.yml'
+
+permissions:
+  contents: read
+  packages: write
+  id-token: write
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  build-and-push-ghcr:
+    name: Build & Push 4 Modular Containers to Free GHCR
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pool: media
+            context: ./containers/motion-ffmpeg
+            dockerfile: ./containers/motion-ffmpeg/Dockerfile
+          - pool: niche
+            context: ./containers/niche-ebook-vector-cad
+            dockerfile: ./containers/niche-ebook-vector-cad/Dockerfile
+          - pool: office
+            context: ./containers/office-pdf
+            dockerfile: ./containers/office-pdf/Dockerfile
+          - pool: asset
+            context: ./containers/media-raw-archive
+            dockerfile: ./containers/media-raw-archive/Dockerfile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (Zero-Cost ACR alternative)
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute lowercase image name
+        id: meta
+        run: |
+          OWNER_LC="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_LC="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
+          echo "image=${REGISTRY}/${OWNER_LC}/${REPO_LC}-${{ matrix.pool }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build & Push ${{ matrix.pool }} image to GHCR
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  update-azure-container-apps:
+    name: Roll Out Azure Container Apps (minReplicas=0)
+    needs: build-and-push-ghcr
+    if: github.event_name == 'push' || inputs.deploy_azure == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Azure Login (OIDC Federated Identity)
+        if: vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
+        uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Update all 4 Consumption Container Apps with fresh GHCR SHA
+        if: vars.AZURE_CLIENT_ID != '' && vars.AZURE_TENANT_ID != '' && vars.AZURE_SUBSCRIPTION_ID != ''
+        run: |
+          OWNER_LC="$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')"
+          REPO_LC="$(echo "${GITHUB_REPOSITORY#*/}" | tr '[:upper:]' '[:lower:]')"
+          RG="${AZURE_RESOURCE_GROUP:-rg-vzconvert-hybrid-id}"
+          for pool in media niche office asset; do
+            az containerapp update \
+              --name "vzconvert-${pool}" \
+              --resource-group "${RG}" \
+              --image "ghcr.io/${OWNER_LC}/${REPO_LC}-${pool}:${GITHUB_SHA}" \
+              --min-replicas 0 \
+              --output none
+          done
+        env:
+          AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+
+  deploy-cloudflare-worker:
+    name: Deploy Cloudflare Worker & Containers
+    needs: build-and-push-ghcr
+    if: inputs.deploy_cloudflare == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install & Build SPA
+        run: |
+          npm ci
+          npm run build
+
+      - name: Deploy via Wrangler
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

@@ -1,0 +1,4 @@
+# All 3 Cloudflare Container Dockerfiles under ./containers/* are 100% self-contained
+# (no COPY instructions from workspace). Ignoring workspace files avoids uploading
+# node_modules, dist, public assets, and .git to the remote Docker builder 3x per deploy.
+*

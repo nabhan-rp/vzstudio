@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="vzConvertGrad" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E40AF" />
+      <stop offset="55%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="url(#vzConvertGrad)" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="12.5" stroke="#93C5FD" stroke-opacity="0.32" stroke-width="1.5" />
+  <!-- Bidirectional conversion arrows accent at top right -->
+  <path d="M39 13H51M51 13L47.5 9.5M51 13L47.5 16.5" stroke="#BFDBFE" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M51 19H39M39 19L42.5 15.5M39 19L42.5 22.5" stroke="#93C5FD" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+  <!-- VZ Monogram -->
+  <path d="M12.5 24L20.5 47L28.5 24" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M34 27H50L34 47H50.5" stroke="#FFFFFF" stroke-width="4.6" stroke-linecap="round" stroke-linejoin="round" />
+</svg>

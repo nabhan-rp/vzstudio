@@ -1,0 +1,62 @@
+name = "vzstudio-multimedia"
+main = "worker.ts"
+compatibility_date = "2026-03-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = true
+
+# Specific subpath zone route takes precedence over studio.vz.gay/*
+routes = [
+  { pattern = "studio.vz.gay/multimedia/*", zone_name = "vz.gay" }
+]
+
+[assets]
+directory = "../../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "STUDIO_DB"
+database_name = "vz-studio-db"
+database_id = "replace-with-d1-id"
+
+[[kv_namespaces]]
+binding = "STUDIO_KV"
+id = "replace-with-kv-id"
+
+[[r2_buckets]]
+binding = "MEDIA_TEMP_R2"
+bucket_name = "vz-studio-temp"
+
+[[durable_objects.bindings]]
+name = "STUDIO_COLLAB_DO"
+class_name = "StudioCollabRoomDO"
+script_name = "vzstudio"
+
+[[durable_objects.bindings]]
+name = "MEDIA_CONTAINER"
+class_name = "MediaFfmpegContainer"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["MediaFfmpegContainer"]
+
+[[services]]
+binding = "VZACCOUNTS"
+service = "vzaccounts"
+
+[[services]]
+binding = "VZMEDIA"
+service = "vzmedia"
+
+# FFmpeg Cloudflare Container + Azure hybrid fallback for heavy video render offload
+[[containers]]
+class_name = "MediaFfmpegContainer"
+image = "../../containers/motion-ffmpeg/Dockerfile"
+instance_type = "standard-2"
+max_instances = 2
+
+[vars]
+APP_URL = "https://studio.vz.gay/multimedia"
+TEMP_RETENTION_SECONDS = "10800"
+FFMPEG_ROUTING_MODE = "auto_rotate_hybrid"

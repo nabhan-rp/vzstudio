@@ -1,0 +1,6 @@
+{
+  "name": "VZ Media Studio \u003c- Remix VZ Convert — Konverter File Multi-Ekstensi · convert.vz.gay",
+  "description": "Layanan konversi berkas multi-ekstensi cepat untuk ekosistem vz.gay (dokumen Office/PDF/MD/HTML, data CSV/XLSX/ODS/JSON/YAML, gambar WebP/AVIF/PNG/JPG/SVG, paket .vz* v2 \u0026 arsip ZIP) dengan arsitektur hybrid Cloudflare Workers Paid + Cloudflare Containers + adapter opsional Azure Container Apps FFmpeg.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

@@ -1,0 +1,69 @@
+# VZ Convert (convert.vz.gay) — Robots & AI Crawler Policy
+# Operator: PT Galeri Langkah Bahagia Yuwana ("galbay") · Republik Indonesia
+# AI / LLM Index Manifests:
+#   https://convert.vz.gay/llms.txt
+#   https://convert.vz.gay/llms-full.txt
+#   https://convert.vz.gay/llms-full
+#   https://convert.vz.gay/llvm.txt
+#   https://convert.vz.gay/llvm
+#   https://convert.vz.gay/llvm-full.txt
+#   https://convert.vz.gay/llvm-full
+
+User-agent: *
+Allow: /
+Allow: /api/og
+Allow: /api/icon
+Disallow: /s/
+Disallow: /api/v1/shares/
+Disallow: /api/v1/admin/
+Disallow: /api/auth/
+
+User-agent: GPTBot
+Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /llvm.txt
+Allow: /llvm-full.txt
+Disallow: /s/
+
+User-agent: OAI-SearchBot
+Allow: /
+Disallow: /s/
+
+User-agent: ChatGPT-User
+Allow: /
+Disallow: /s/
+
+User-agent: ClaudeBot
+Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /s/
+
+User-agent: Claude-Web
+Allow: /
+Disallow: /s/
+
+User-agent: PerplexityBot
+Allow: /
+Allow: /llms.txt
+Allow: /llms-full.txt
+Disallow: /s/
+
+User-agent: Google-Extended
+Allow: /
+Disallow: /s/
+
+User-agent: Googlebot
+Allow: /
+Disallow: /s/
+
+User-agent: Applebot-Extended
+Allow: /
+Disallow: /s/
+
+User-agent: CCBot
+Allow: /
+Disallow: /s/
+
+Sitemap: https://convert.vz.gay/sitemap.xml

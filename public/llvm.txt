@@ -1,0 +1,66 @@
+# VZ Convert (convert.vz.gay) — Konverter File Multi-Ekstensi, OCR 2-Mode & REST API v1 (v0.8.0-dev)
+
+> **ID**: Layanan SaaS konversi berkas multi-ekstensi (286 format lintas 12 kategori termasuk keluarga lengkap Adobe & Corel), PDF Studio lengkap + integrasi VZ Forms (forms.vz.gay), OCR 2-Mode (Ekstrak Teks & Searchable PDF Dual-Layer/Reflowed + PIN Anti-Copy), Split/Merge Media & Arsip, inspektor paket `.vz*` (VZ Open Package v2.0.0), dan REST API v1 / Service Binding RPC dalam ekosistem layanan digital **vz.gay** yang dioperasikan oleh **PT Galeri Langkah Bahagia Yuwana ("galbay")**, Republik Indonesia.
+> **EN**: Multi-extension file conversion SaaS (286 formats across 12 categories including complete Adobe & Corel suites), full PDF Studio + VZ Forms (forms.vz.gay) integration, 2-Mode OCR (Text Extract & Searchable PDF Dual-Layer/Reflowed + Anti-Copy PIN), Media/Archive Split & Merge, `.vz*` package inspector (VZ Open Package v2.0.0), and REST API v1 / Service Binding RPC within the **vz.gay** digital ecosystem operated by **PT Galeri Langkah Bahagia Yuwana ("galbay")**, Republic of Indonesia.
+
+- **Canonical URL**: https://convert.vz.gay/
+- **Version**: v0.8.0-dev
+- **Operator**: PT Galeri Langkah Bahagia Yuwana ("galbay") · Republik Indonesia
+- **SSO Provider**: Galbay SSO (https://accounts.vz.gay · Auth0 RS256 JWKS)
+- **Temporary File Retention**: Maksimal 3 jam / 180 menit (10.800 detik) di Cloudflare R2 (`vz-convert-temp`) dengan cron penghapusan otomatis setiap 15 menit (`*/15 * * * *`). Zero permanent file storage.
+- **R2 Custom CDN Domain**: https://convert.vz.cdn.jajanserver.biz.id
+- **AI Crawler Manifests**:
+  - Ringkas / Concise: https://convert.vz.gay/llms.txt | https://convert.vz.gay/llvm.txt | https://convert.vz.gay/llvm
+  - Lengkap / Full: https://convert.vz.gay/llms-full.txt | https://convert.vz.gay/llms-full | https://convert.vz.gay/llvm-full.txt | https://convert.vz.gay/llvm-full
+  - Humans & Metadata: https://convert.vz.gay/humans.txt | https://convert.vz.gay/sitemap.xml | https://convert.vz.gay/robots.txt
+
+## 1. Arsitektur Eksekusi 4-Tier Hybrid (Cloudflare Containers ↔ Azure Container Apps Scale-to-Zero)
+
+1. **Tier 1 — Browser Lokal & Cloudflare Worker Edge (`browser_edge` / `cf_worker`)**:
+   - Konversi instan di perangkat pengguna menggunakan WebAssembly, Canvas, Web Audio API, dan parser lokal tanpa mengunggah berkas ke server untuk dokumen ringan, tabel (CSV/TSV/JSON/YAML/XLSX/ODS), gambar web (PNG/JPG/WebP/AVIF/SVG), PDF Studio lengkap (Organize, Merge, Split, Compress, Sign, Annotate, Crop, Redact, Flatten, Forms + VZ Forms, Compare, Repair, PDF/A, Translate, Searchable OCR PDF), 16 format Adobe/Corel berbasis XML/ZIP/palet (`.idml`, `.xd`, `.mif`, `.xmp`, `.xfdf`, `.fdf`, `.fxg`, `.csl`, `.ase`, `.aco`, `.act`, `.grd`, `.abr`, `.cube`, `.prproj`, `.aepx`), serta 20 paket native `.vz*` & `.vzbk`.
+2. **Tier 2 — Hybrid Office & Asset Containers (`cf_container` ↔ Azure `office` & `asset`)**:
+   - `OfficeContainer` (`basic` · 1 GiB RAM / Azure `0.5 vCPU · 1 GiB`): LibreOffice nogui, Pandoc, DjVuLibre, Poppler, QPDF (`--extract=n` Anti-Copy PIN), Tesseract OCR 6 bahasa (`ind+eng`, `ind`, `eng`, `jpn`, `ara`, `chi_sim`), dan OCRmyPDF 2-Mode (`dual_layer` & `reflowed_clean`).
+   - `AssetRawArchiveContainer` (`lite` · 256 MiB RAM / Azure `0.25 vCPU · 0.5 GiB`): ImageMagick, LibRaw (62 format gambar, kamera RAW & aset Adobe/Corel), `librsvg2-bin`, `fontforge-nox` (WOFF2/TTF/OTF), 7-Zip, `unar` (ekstrak `.rar` input-only), `zstd`, `lz4`, `brotli`, serta `POST /merge-archive`.
+3. **Tier 3 — Hybrid Cloud Media FFmpeg Engine (`azure_media_worker` ↔ Azure `media`)**:
+   - `MediaFfmpegContainer` (`standard-2` · 1 vCPU / 6 GiB RAM / Azure `2.0 vCPU · 4 GiB`): FFmpeg, FFprobe, SoX, dan FluidSynth untuk 29 format video (hingga 144p/96p, custom resolusi, slow-motion FPS, `.f4v`) & 23 format audio, endpoint `/split` (ZIP) dan `/merge` lintas ekstensi, dengan 5 mode perutean termasuk **50:50 Round-Robin (`auto_rotate_hybrid`)** lintas seluruh 4 pool.
+4. **Tier 4 — Specialized Niche Container (`cf_niche_container` ↔ Azure `niche`)**:
+   - `SpecializedNicheContainer` (`standard-1` · 4 GiB RAM / Azure `1.0 vCPU · 2 GiB`): **Calibre** (22 format e-book), **Inkscape + LibreOffice Draw** (19 format vektor Adobe & Corel: `.ai`, `.ait`, `.xd`, `.fxg`, `.cdr`, `.cdt`, `.cmx`, `.csl`, `.wpg`, `.ccx`, `.des`, `.vsd`, plus publishing `.indd`, `.idml`, `.indt`, `.fm`, `.mif`), serta **GNU LibreDWG + Python `ezdxf`/`matplotlib`** (CAD `.dwg`, `.dxf`, `.dwf`).
+
+## 2. Katalog 12 Kategori & 286 Format / 12 Categories & 286 Formats
+
+- **Dokumen / Documents** (`document`, 33 format): Word, PDF, OpenDocument, Markdown, LaTeX & DjVu (OCR) | Word, PDF, OpenDocument, Markdown, LaTeX & DjVu (OCR)
+- **Gambar & RAW / Images** (`image`, 62 format): WebP, AVIF, PNG, JPG, HEIC, PSD & Camera RAW (CR3/NEF/ARW/DNG) | WebP, AVIF, PNG, JPG, HEIC, PSD & Camera RAW (CR3/NEF/ARW/DNG)
+- **Video / Video** (`video`, 29 format): MP4, WebM, MOV, MKV, AVI, TS, MXF & produksi media (FFmpeg) | MP4, WebM, MOV, MKV, AVI, TS, MXF & production media (FFmpeg)
+- **Audio / Audio** (`audio`, 23 format): WAV, MP3, FLAC, M4A, AAC, OGG, OPUS & audio profesional | WAV, MP3, FLAC, M4A, AAC, OGG, OPUS & pro audio
+- **Spreadsheet & Data / Spreadsheets** (`spreadsheet`, 13 format): XLSX, ODS, CSV, Numbers, XLS + JSON, YAML, TSV, XML | XLSX, ODS, CSV, Numbers, XLS + JSON, YAML, TSV, XML
+- **Presentasi (Slide) / Slides** (`presentation`, 12 format): PPTX, PPT, KEY, ODP, PPSX, DPS (mendukung OCR & ekstrak teks) | PPTX, PPT, KEY, ODP, PPSX, DPS (OCR & text extraction supported)
+- **E-book / E-books** (`ebook`, 22 format): EPUB, MOBI, AZW3, CBZ, CBR, FB2, CHM & komik digital | EPUB, MOBI, AZW3, CBZ, CBR, FB2, CHM & digital comics
+- **Arsip / Archives** (`archive`, 45 format): ZIP, ZST, TAR.ZST, LZ4, 7Z, TAR.GZ, RAR (ekstrak saja) & lainnya | ZIP, ZST, TAR.ZST, LZ4, 7Z, TAR.GZ, RAR (extract-only) & more
+- **Vektor / Vector** (`vector`, 19 format): SVG, AI, AIT, XD, FXG, CDR, CDT, CMX, DES, WPG, EMF & VSD | SVG, AI, AIT, XD, FXG, CDR, CDT, CMX, DES, WPG, EMF & VSD
+- **CAD / CAD** (`cad`, 3 format): DWG, DXF & DWF gambar teknik arsitektur/mesin | DWG, DXF & DWF engineering drawings
+- **Fon / Fonts** (`font`, 5 format): WOFF2, WOFF, TTF, OTF & EOT untuk web & desktop | WOFF2, WOFF, TTF, OTF & EOT for web & desktop
+- **Paket VZ / VZ Native** (`vz_native`, 20 format): 17 .vz* Open Package v2 · .vzcite · .vzdesk · .vzbk | 17 .vz* Open Package v2 · .vzcite · .vzdesk · .vzbk
+
+## 3. Peta Rute Utama & Endpoint API / Primary Routes & API Endpoints
+
+- `/` — Workspace Konverter Multi-Ekstensi (286 Format), Split/Merge Media & Arsip (ZIP-in-ZIP)
+- `/pdf-studio` — PDF Studio Lengkap (Organize, Merge, Split, Compress, Sign, Annotate, Crop, Redact, Flatten, Forms + VZ Forms `forms.vz.gay`, Compare, Repair, PDF/A, Translate 2-Mode) & OCR 2-Mode (Ekstrak Teks + Searchable PDF & PIN Anti-Copy)
+- `/vz-package` — Inspektor & Konverter Paket Native `.vz*` (VZ Open Package v2.0.0) & `.vzbk`
+- `/jobs` — Riwayat & Antrean Job Konversi (Per-User Scoping)
+- `/api-docs` (`/ecosystem`) — Dokumentasi REST API v1, Sandbox & Integrasi Ekosistem (`ConverterRPC`)
+- `/changelog` — Riwayat Rilis Versi Pengembangan SemVer (`v0.1.0-dev` s.d. `v0.8.0-dev`)
+- `/legal` — Kebijakan Privasi (UU PDP), Syarat Layanan, Sub-Prosesor & Pelaporan Abuse/DMCA
+- `/<asal>-ke-<tujuan>` (mis. `/docx-ke-pdf`, `/idml-ke-pdf`, `/cdt-ke-svg`, `/dwg-ke-svg`, `/rar-ke-zip`, `/zst-ke-zip`, `/vzdoc-ke-pdf`) — Rute SEO Dinamis Pasangan Format
+- `/api/og` & `/api/icon` — Generator Kartu Sosial OpenGraph Dinamis (1200×630) & Ikon Monogram VZ Convert
+- `/api/v1/capabilities`, `/api/v1/convert/jobs`, `/api/v1/convert/batch-merge`, `/api/v1/translate`, `/api/v1/shares`, `/api/auth/session`, `/api/auth/logout`
+
+## 4. Keterkaitan Ekosistem vz.gay / vz.gay Ecosystem Integration
+
+- **vz.gay** (https://vz.gay): Portal Utama / Main Portal
+- **desk.vz.gay** (https://desk.vz.gay): VZ Desk (17 Aplikasi) / VZ Desk (17 Apps)
+- **builder.vz.gay** (https://builder.vz.gay): VZ Builder (3-in-1) / VZ Builder (3-in-1)
+- **fit.vz.gay** (https://fit.vz.gay): VZ Fit & Health / VZ Fit & Health
+- **data.vz.gay** (https://data.vz.gay): VZ Data (Drive) / VZ Data (Drive)
+- **files.vz.gay** (https://files.vz.gay): VZ Files / VZ Files
+- **mail.vz.gay** (https://mail.vz.gay): VZ Mail & Links / VZ Mail & Links
+- **work.vz.gay** (https://work.vz.gay): VZ Work (Segera Hadir) / VZ Work (Coming Soon)

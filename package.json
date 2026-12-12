@@ -1,0 +1,58 @@
+{
+  "name": "vz-media-studio",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx server.ts",
+    "start": "tsx server.ts",
+    "build": "vite build",
+    "preview": "vite preview",
+    "clean": "rm -rf dist server.js",
+    "lint": "tsc --noEmit",
+    "deploy:vzstudio": "wrangler deploy -c wrangler.toml",
+    "deploy:vzstudio-multimedia": "wrangler deploy -c workers/vzstudio-multimedia/wrangler.toml",
+    "deploy:vzstudio-design": "wrangler deploy -c workers/vzstudio-design/wrangler.toml",
+    "deploy:vzstudio-mixer": "wrangler deploy -c workers/vzstudio-mixer/wrangler.toml",
+    "deploy:vzmedia": "wrangler deploy -c workers/vzmedia/wrangler.toml",
+    "deploy:vzphotos": "wrangler deploy -c workers/vzphotos/wrangler.toml",
+    "deploy:all": "npm run build && npm run deploy:vzmedia && npm run deploy:vzstudio && npm run deploy:vzstudio-multimedia && npm run deploy:vzstudio-design && npm run deploy:vzstudio-mixer && npm run deploy:vzphotos"
+  },
+  "dependencies": {
+    "@google/genai": "^2.4.0",
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/js-yaml": "^4.0.9",
+    "@types/qrcode": "^1.5.6",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^6.1.1",
+    "dotenv": "^17.2.3",
+    "express": "^4.21.2",
+    "js-yaml": "^5.5.0",
+    "jszip": "^3.10.2",
+    "lucide-react": "^0.546.0",
+    "marked": "^18.4.0",
+    "motion": "^12.23.24",
+    "pdf-lib": "^1.17.1",
+    "qrcode": "^1.5.4",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1",
+    "vite": "^8.3.0",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.4.21",
+    "esbuild": "^0.25.0",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "vite-plugin-pwa": "^2.0.0"
+  },
+  "overrides": {
+    "glob": "^15.0.2",
+    "minimatch": "^11.0.11"
+  }
+}

@@ -1,0 +1,22 @@
+/* TEAM & OPERATOR */
+Service: VZ Convert (convert.vz.gay)
+Version: v0.8.0-dev
+Operator: PT Galeri Langkah Bahagia Yuwana ("galbay")
+Jurisdiction: Republic of Indonesia (Republik Indonesia)
+Ecosystem Portal: https://vz.gay
+SSO Identity Provider: https://accounts.vz.gay
+Abuse & Security Contact: abuse@imy.li
+Legal Contact: legal@vz.gay
+Privacy / DPO Contact: privacy@vz.gay
+
+/* ARCHITECTURE & STANDARDS */
+Frontend: React 19, TypeScript, Tailwind CSS v4, Vite, WebAssembly, Canvas & Web Audio
+Edge Runtime: Cloudflare Workers Paid (vzconvert), HTMLRewriter Dynamic SEO, Service Binding RPC (ConverterRPC)
+Storage & Queues: Cloudflare D1 (vz-convert-db), R2 (vz-convert-temp, 3-hour auto-delete), KV, Queues (vz-convert-jobs), Durable Objects
+Containers (4 Tiers Hybrid, Cloudflare Containers <-> Azure Container Apps Scale-to-Zero, 50:50 Round-Robin):
+  - Tier 1: Browser Local & Cloudflare Worker Edge (Wasm / Canvas / Tabular / Adobe-Corel XML-ZIP-Palette / PDF Studio + VZ Forms / .vz*)
+  - Tier 2: OfficeContainer (LibreOffice nogui + Pandoc + 2-Mode OCR Searchable PDF + qpdf Anti-Copy PIN) & AssetRawArchiveContainer (ImageMagick + LibRaw + fontforge + 7z/unar/zstd/lz4/br + /merge-archive)
+  - Tier 3: MediaFfmpegContainer (FFmpeg + FFprobe + SoX + FluidSynth + /split + /merge + 50:50 Hybrid Azure Failover)
+  - Tier 4: SpecializedNicheContainer (Calibre + Inkscape + LibreOffice Draw + GNU LibreDWG + Python ezdxf + Adobe/Corel Suites)
+Total Formats: 286 across 12 categories
+AI Crawler Indexes: /llms.txt, /llms-full.txt, /llms-full, /llvm.txt, /llvm, /llvm-full.txt, /llvm-full

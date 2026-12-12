@@ -1,0 +1,233 @@
+Proceed with
+
+Implementation plan
+Gemini 4 Neon
+Ran for 24m 38s
+
+Action history
+Thought for 20 seconds
+Read file
+Read 1 file: skills/system_skills/ultra_mode/SKILL.md from line 0 to line 294
+Read file
+Read 1 file: skills/system_skills/computer_use/SKILL.md from line 0 to line 290
+Read file
+Read 1 file: src/data/formats.ts from line 0 to line 997
+Thought for 24 seconds
+Read file
+Read 1 file: src/data/formats.ts from line 869 to line 997
+Read file
+Read 1 file: src/types/converter.ts from line 0 to line 505
+Read file
+Read 1 file: src/utils/advancedOptionsMatrix.ts from line 0 to line 1015
+Read file
+Read 1 file: src/utils/browserMediaEngine.ts from line 0 to line 119
+Thought for 3 minutes 23 seconds
+Edited 1 file
+src/utils/adobeCorelEngine.ts
+Edited 1 file
+src/types/converter.ts
+Edited 1 file
+src/data/formats.ts
+Read file
+Read 1 file: src/utils/browserMediaEngine.ts from line 799 to line 1376
+Read file
+Read 1 file: src/utils/pdfAdvancedStudioEngine.ts from line 0 to line 649
+Read file
+Read 1 file: src/utils/pdfAdvancedStudioEngine.ts from line 650 to line 1151
+Read file
+Read 1 file: src/components/PdfStudioView.tsx from line 0 to line 179
+Ran command
+grep -nE "activeTab === 'ocr'|ocrMode|runOcr|Ekstrak Teks" src/components/PdfStudioView.tsx src/components/FileAdvancedOptionsPanel.tsx
+src/components/PdfStudioView.tsx:744:    { id: 'ocr', label: { id: 'OCR Ekstrak Teks', en: 'OCR Extract Text' }, icon: ScanText },src/components/FileAdvancedOptionsPanel.tsx:2035:            <span>{isId ? 'Aktifkan OCR (Ekstrak Teks Pindaian)' : 'Enable OCR (Scanned Text Extraction)'}</span>
+Read file
+Read 1 file: src/components/PdfStudioView.tsx from line 599 to line 759
+Read file
+Read 1 file: src/components/PdfStudioView.tsx from line 1379 to line 1557
+Read file
+Read 1 file: src/components/FileAdvancedOptionsPanel.tsx from line 2009 to line 2058
+Thought for 34 seconds
+Read file
+Read 1 file: src/utils/browserMediaEngine.ts from line 619 to line 709
+Edited 1 file
+src/utils/advancedOptionsMatrix.ts
+Edited 1 file
+src/utils/pdfAdvancedStudioEngine.ts
+Thought for 1 minute 28 seconds
+Edited 1 file
+src/utils/browserMediaEngine.ts
+Edited 1 file
+src/components/PdfStudioView.tsx
+Edited 1 file
+src/components/FileAdvancedOptionsPanel.tsx
+Thought for 10 seconds
+Read file
+Read 1 file: containers/motion-ffmpeg/Dockerfile from line 349 to line 619
+Read file
+Read 1 file: containers/media-raw-archive/Dockerfile from line 319 to line 586
+Read file
+Read 1 file: containers/niche-ebook-vector-cad/Dockerfile from line 139 to line 419
+Read file
+Read 1 file: containers/office-pdf/Dockerfile from line 179 to line 449
+Thought for 20 seconds
+Read file
+Read 1 file: containers/niche-ebook-vector-cad/Dockerfile from line 0 to line 139
+Ran command
+grep -nE "batch-merge|invokeAzurePoolEndpoint|FFMPEG_ROUTING_MODE|executeWithHybridFfmpegFailover|/split|/merge" cloudflare/worker-convert.ts server.ts
+cloudflare/worker-convert.ts:90:  executeWithHybridFfmpegFailover,cloudflare/worker-convert.ts:211:  FFMPEG_ROUTING_MODE?: string;cloudflare/worker-convert.ts:326:async function invokeAzurePoolEndpoint(params: {cloudflare/worker-convert.ts:1625:      const defaultMode = parseFfmpegRoutingMode(env.FFMPEG_ROUTING_MODE);cloudflare/worker-convert.ts:1688:        const outcome = await executeWithHybridFfmpegFailover({cloudflare/worker-convert.ts:2998:    if (url.pathname === '/api/v1/convert/batch-merge' && request.method === 'POST') {cloudflare/worker-convert.ts:3049:      const containerRes = await stub.fetch(isArchive ? 'http://container/merge-archive' : 'http://container/merge', {cloudflare/worker-convert.ts:3263:    const defaultMode = parseFfmpegRoutingMode(env.FFMPEG_ROUTING_MODE);cloudflare/worker-convert.ts:3468:            const outcome = await executeWithHybridFfmpegFailover({cloudflare/worker-convert.ts:3479:                  const azJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3640:                containerJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3665:                  containerJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3769:                nicheJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3794:                  nicheJson = await invokeAzurePoolEndpoint({server.ts:79:  executeWithHybridFfmpegFailover,server.ts:179:  const defaultMode = parseFfmpegRoutingMode(process.env.FFMPEG_ROUTING_MODE);server.ts:789:    const outcome = await executeWithHybridFfmpegFailover({server.ts:1782:  app.post('/api/v1/convert/batch-merge', async (req, res) => {
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 319 to line 404
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 2994 to line 3109
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 3454 to line 3574
+Read file
+Read 1 file: src/utils/hybridFfmpegRouter.ts
+Failed to read file
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 3594 to line 3829
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 3359 to line 3464
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 3284 to line 3359
+Thought for 39 seconds
+Edited 1 file
+containers/motion-ffmpeg/Dockerfile
+Model produced a malformed edit that the agent was unable to apply.
+Edited 1 file
+containers/media-raw-archive/Dockerfile
+Edited 1 file
+containers/niche-ebook-vector-cad/Dockerfile
+Edited 1 file
+containers/office-pdf/Dockerfile
+Thought for 9 seconds
+Read file
+Read 1 file: skills/system_skills/ultra_mode/SKILL.md from line 0 to line 294
+Read file
+Read 1 file: skills/system_skills/computer_use/SKILL.md from line 0 to line 290
+Read file
+Read 1 file: containers/motion-ffmpeg/Dockerfile from line 509 to line 642
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 3019 to line 3579
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 3579 to line 3931
+Ran command
+grep -n "invokeAzurePoolEndpoint\|batch-merge\|FFMPEG_ROUTING_MODE" cloudflare/worker-convert.ts server.ts
+cloudflare/worker-convert.ts:211:  FFMPEG_ROUTING_MODE?: string;cloudflare/worker-convert.ts:326:async function invokeAzurePoolEndpoint(params: {cloudflare/worker-convert.ts:1625:      const defaultMode = parseFfmpegRoutingMode(env.FFMPEG_ROUTING_MODE);cloudflare/worker-convert.ts:2998:    if (url.pathname === '/api/v1/convert/batch-merge' && request.method === 'POST') {cloudflare/worker-convert.ts:3263:    const defaultMode = parseFfmpegRoutingMode(env.FFMPEG_ROUTING_MODE);cloudflare/worker-convert.ts:3479:                  const azJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3640:                containerJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3665:                  containerJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3769:                nicheJson = await invokeAzurePoolEndpoint({cloudflare/worker-convert.ts:3794:                  nicheJson = await invokeAzurePoolEndpoint({server.ts:179:  const defaultMode = parseFfmpegRoutingMode(process.env.FFMPEG_ROUTING_MODE);server.ts:1782:  app.post('/api/v1/convert/batch-merge', async (req, res) => {
+Read file
+Read 1 file: infra/azure/container-apps.bicep from line 0 to line 389
+Read file
+Read 1 file: infra/azure/setup-azure-edu.sh from line 0 to line 105
+Thought for 8 seconds
+Read file
+Read 1 file: cloudflare/worker-convert.ts from line 319 to line 409
+Read file
+Read 1 file: server.ts from line 1774 to line 1859
+Ran command
+grep -rn "selectHybridProvider\|auto_rotate_hybrid" src/ cloudflare/
+src/utils/seoAndCrawlerAssets.ts:223:   - \`MediaFfmpegContainer\` (\`standard-2\` · 1 vCPU / 6 GiB RAM · \`sleepAfter = "1m"\`): FFmpeg, SoX, dan FluidSynth untuk 28 format video & 21 format audio profesional dengan opsi failover hybrid otomatis ke Azure Container Apps (\`cf_primary_azure_fallback\`, \`azure_primary_cf_fallback\`, \`auto_rotate_hybrid\`, \`cf_only\`, \`azure_only\`).src/utils/hybridQuotaGuard.ts:353:  selectHybridProvider(params: {src/utils/hybridQuotaGuard.ts:523:    // (or 50:50 if admin explicitly selected auto_rotate_hybrid)src/utils/hybridQuotaGuard.ts:526:      params.modeOverride === 'auto_rotate_hybrid' ? counter % 2 === 0 : counter % 4 === 0;src/utils/securityAndApi.test.ts:226:    mode: 'auto_rotate_hybrid',src/utils/securityAndApi.test.ts:234:    mode: 'auto_rotate_hybrid',src/utils/hybridQuotaGuard.test.ts:38:  const officeNormal = guard.selectHybridProvider({src/utils/hybridQuotaGuard.test.ts:49:  const officeFull = guard.selectHybridProvider({src/utils/hybridQuotaGuard.test.ts:59:  const assetFull = guard.selectHybridProvider({src/utils/hybridQuotaGuard.test.ts:91:  const decision = guard.selectHybridProvider({src/utils/hybridQuotaGuard.test.ts:121:  const decision = guard.selectHybridProvider({src/utils/ffmpegRouter.ts:7: *  3. `auto_rotate_hybrid`: Both ON, balanced 50:50 Round-Robin rotation + instant auto-failover + 5m cooldownsrc/utils/ffmpegRouter.ts:28:  'auto_rotate_hybrid',src/utils/ffmpegRouter.ts:63:  auto_rotate_hybrid: {src/utils/ffmpegRouter.ts:64:    code: 'auto_rotate_hybrid',src/utils/ffmpegRouter.ts:197:    case 'auto_rotate_hybrid': {src/types/converter.ts:384:  | 'auto_rotate_hybrid'cloudflare/worker-convert.ts:1652:                'Mode tidak valid. Gunakan: cf_primary_azure_fallback, azure_primary_cf_fallback, auto_rotate_hybrid, cf_only, atau azure_only.',cloudflare/worker-convert.ts:3305:            ? workerHybridQuotaGuard.selectHybridProvider({cloudflare/worker-convert.ts:3344:                ? workerHybridQuotaGuard.selectHybridProvider({
+Read file
+Read 1 file: docs/HYBRID_CLOUDFLARE_AZURE_GUIDE.md from line 0 to line 104
+Read file
+Read 1 file: docs/CONTAINER_BINARIES_MATRIX.md from line 0 to line 103
+Read file
+Read 1 file: src/utils/hybridQuotaGuard.ts from line 349 to line 547
+Thought for 7 seconds
+Read file
+Read 1 file: src/utils/hybridQuotaGuard.test.ts from line 0 to line 187
+Thought for 1 minute 11 seconds
+Edited 1 file
+containers/motion-ffmpeg/Dockerfile
+Edited 1 file
+src/utils/hybridQuotaGuard.ts
+Edited 1 file
+cloudflare/worker-convert.ts
+Thought for 35 seconds
+Edited 1 file
+infra/azure/container-apps.bicep
+Edited 1 file
+infra/azure/setup-azure-edu.sh
+Edited 1 file
+docs/HYBRID_CLOUDFLARE_AZURE_GUIDE.md
+Edited 1 file
+docs/CONTAINER_BINARIES_MATRIX.md
+Thought for 8 seconds
+Read file
+Read 1 file: src/data/i18n.ts from line 0 to line 398
+Read file
+Read 1 file: src/utils/seoAndCrawlerAssets.ts from line 0 to line 476
+Read file
+Read 1 file: index.html from line 0 to line 242
+Read file
+Read 1 file: metadata.json from line 0 to line 6
+Ran command
+grep -rnE "v0\.[67]\.0-dev|245|254" src/ index.html metadata.json
+<truncated 22 bytes>
+ Package v2.0.0), dan REST API v1 / Service Binding RPC dalam ekosistem layanan digital **vz.gay** yang dioperasikan oleh **PT Galeri Langkah Bahagia Yuwana ("galbay")**, Republik Indonesia.src/utils/seoAndCrawlerAssets.ts:202:> **EN**: Multi-extension file conversion SaaS (245 formats across 12 categories), 6-language OCR text extraction, PDF Studio, \`.vz*\` package inspector (VZ Open Package v2.0.0), and REST API v1 / Service Binding RPC within the **vz.gay** digital ecosystem operated by **PT Galeri Langkah Bahagia Yuwana ("galbay")**, Republic of Indonesia.src/utils/seoAndCrawlerAssets.ts:227:## 2. Katalog 12 Kategori & 245 Format / 12 Categories & 245 Formatssrc/utils/seoAndCrawlerAssets.ts:274:## 5. Indeks Lengkap 245 Ekstensi Berkas / Complete 245-Format Technical Indexsrc/utils/browserMediaEngine.ts:1194:          'Katalog 245 format lintas 12 kategori (Dokumen, Gambar RAW, Video, Audio, Slide, E-book, Arsip, CAD, Fon & Paket VZ)',src/utils/securityAndApi.test.ts:40:  assert.equal(validateConfiguredMediaWorkerUrl('http://169.254.169.254/latest/meta-data', false), null);src/utils/securityAndApi.test.ts:146:  assert.equal(ALL_FORMATS.length, 254);src/utils/securityAndApi.test.ts:298:  assert.equal(validateConfiguredMediaWorkerUrl('https://169.254.169.254/latest/meta-data', false), null);src/utils/securityAndApi.test.ts:409:  assert.ok(ogChangelog.includes('v0.6.0-dev'));src/utils/securityAndApi.test.ts:418:  assert.ok(llmsFull.includes('245'));src/utils/securityAndApi.test.ts:419:  assert.ok(llmsFull.includes('v0.6.0-dev'));src/utils/converterEngine.test.ts:43:test('format catalog covers 245 formats across 12 categories, compound .tar.*, OCR flags, and 4-tier routing', () => {src/utils/converterEngine.test.ts:45:  assert.ok(ALL_FORMATS.length >= 245);src/utils/converterEngine.test.ts:235:test('exhaustive 245-format N->M routing has zero local-vs-cloud deadlocks (including docx->epub and archive->zip)', async () => {src/utils/converterEngine.test.ts:264:  // Exhaustive matrix check across ALL 245 formats x all supported targetssrc/utils/auth0Verify.ts:109:    host.startsWith('::ffff:169.254.') ||src/utils/auth0Verify.ts:114:  // Check dotted IPv4 ranges: 127.0.0.0/8, 10.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 0.0.0.0/8, 100.64.0.0/10src/utils/auth0Verify.ts:119:    if (a === 169 && b === 254) return true;src/utils/documentTranslateEngine.ts:114: * - Rejects localhost, loopback, link-local metadata IPs (169.254.*), RFC1918 private IPs, and IPv6 local literals.src/utils/documentTranslateEngine.ts:155:      bare.startsWith('::ffff:169.254.') ||src/utils/documentTranslateEngine.ts:169:      (a === 169 && b === 254) ||src/utils/comprehensiveFeatures.test.ts:631:      'https://169.254.169.254/latest/meta-data',src/components/EcosystemIntegrationView.tsx:114:          REST API v1 · {capabilities?.totalFormats ?? 245} Format · {capabilities?.totalCategories ?? 12} Kategori · Retensi Server {capabilities?.retentionMinutes ?? 180} Menit (3 Jam)src/components/EcosystemIntegrationView.tsx:121:            ? 'Integrasikan konversi 245+ format dokumen, presentasi, gambar/RAW, media, arsip, serta ekstraksi OCR langsung ke aplikasi web, backend, atau alur otomatisasi Anda lewat satu REST API JSON standar.'src/components/EcosystemIntegrationView.tsx:122:            : 'Integrate 245+ format conversions across documents, slides, images/RAW, media, archives, and toggleable OCR into your web apps, backends, or automation pipelines through a single JSON REST API.'}src/components/EcosystemIntegrationView.tsx:131:            <span>{lang === 'id' ? 'SATU API · 245 FORMAT' : 'ONE API · 245 FORMATS'}</span>src/components/EcosystemIntegrationView.tsx:197:            {capabilities?.totalFormats ?? 245} format · 4 tiersrc/components/ConverterWorkspace.tsx:1272:      {/* Complete 245-Format Catalog (12 Categories) + Interactive N-to-M Matrix Inspector */}src/data/integrationSnippets.ts:24:      id: 'Mengambil katalog 245 format lintas 12 kategori beserta target konversi yang didukung.',src/data/integrationSnippets.ts:25:      en: 'Returns the 245-format catalog across 12 categories and supported output targets.',src/data/i18n.ts:3:export const APP_VERSION = 'v0.6.0-dev';src/data/i18n.ts:113:      kicker: 'convert.vz.gay · 254 Format · 12 Kategori · OCR Opsional · Retensi Server 3 Jam',src/data/i18n.ts:116:        'Mendukung katalog lengkap 254 format lintas 12 kategori (Dokumen, Gambar/RAW, Video, Audio, Spreadsheet, Slide, E-book, Arsip, Vektor, CAD, Fon & Paket VZ) dengan toggle OCR untuk PDF/PPT/gambar pindaian.',src/data/i18n.ts:146:        'Layanan SaaS konversi 245+ format berkas multi-ekstensi, ekstraksi OCR, dan REST API v1 dalam ekosistem layanan vz.gay.',src/data/i18n.ts:179:      kicker: 'convert.vz.gay · 254 Formats · 12 Categories · Toggleable OCR · 3-Hour Retention',src/data/i18n.ts:182:        'Covers 254 formats across 12 categories (Documents, Images/RAW, Video, Audio, Spreadsheets, Slides, E-books, Archives, Vector, CAD, Fonts & VZ Native) with toggleable OCR for PDFs, presentations, and scans.',src/data/i18n.ts:212:        'Multi-extension 245+ format file conversion SaaS, OCR text extraction, and REST API v1 within the vz.gay ecosystem.',src/data/i18n.ts:236:    version: 'v0.6.0-dev',src/data/i18n.ts:351:      id: '245 Format · 12 Kategori · Toggle OCR 6 Bahasa · Hybrid FFmpeg Failover · Tautan Berbagi R2 3 Jam',src/data/i18n.ts:352:      en: '245 Formats · 12 Categories · 6-Language OCR Toggle · Hybrid FFmpeg Failover · 3-Hour R2 Share Links',src/data/i18n.ts:355:      id: 'Katalog 245 Format (12 Kategori), Toggle OCR, Hybrid FFmpeg & Tautan Berbagi Sementara 3 Jam',src/data/i18n.ts:356:      en: '245-Format Catalog (12 Categories), Toggleable OCR, Hybrid FFmpeg & 3-Hour Temporary Share Links',src/data/i18n.ts:360:        'Memperluas katalog format menjadi 245 ekstensi di 12 kategori (Dokumen 23, Gambar/RAW 51, Video 28, Audio 21, Spreadsheet & Data 12, Presentasi/Slide 11, E-book 22, Arsip 39 termasuk .tar.gz/.tar.bz2/.tar.xz, Vektor 10, CAD 3, Fon 5, serta 20 Paket VZ).',src/data/i18n.ts:366:        'Expanded the format catalog to 245 extensions across 12 categories (Documents 23, Images/RAW 51, Video 28, Audio 21, Spreadsheets & Data 12, Slides 11, E-books 22, Archives 39 including .tar.gz/.tar.bz2/.tar.xz, Vector 10, CAD 3, Fonts 5, and 20 VZ Native packages).',index.html:16:      content="Konversi 245 ekstensi lintas 12 kategori (Dokumen, Gambar &amp; RAW, Video, Audio, Spreadsheet, Slide PPTX, E-book, Arsip, Vektor, CAD, Fon &amp; paket .vz*) dengan dukungan OCR 6 bahasa, Mode Offline PWA, 4-Tier Cloud Containers, dan auto-hapus server 3 jam di convert.vz.gay."index.html:41:      content="Konversi 245 ekstensi lintas 12 kategori (Dokumen, Gambar &amp; RAW, Video, Audio, Spreadsheet, Slide PPTX, E-book, Arsip, Vektor, CAD, Fon &amp; paket .vz*) dengan dukungan OCR 6 bahasa, 4-Tier Cloud Containers, dan auto-hapus server 3 jam di convert.vz.gay."index.html:51:      content="VZ Convert (convert.vz.gay) — Konverter File Multi-Ekstensi 245 Format, 12 Kategori, OCR 6 Bahasa &amp; 4-Tier Cloud Engine"index.html:61:      content="Konversi 245 ekstensi lintas 12 kategori (Dokumen, Gambar &amp; RAW, Video, Audio, Spreadsheet, Slide PPTX, E-book, Arsip, Vektor, CAD, Fon &amp; paket .vz*) dengan dukungan OCR 6 bahasa, 4-Tier Cloud Containers, dan auto-hapus server 3 jam di convert.vz.gay."index.html:66:      content="VZ Convert (convert.vz.gay) — Konverter File Multi-Ekstensi 245 Format, 12 Kategori, OCR 6 Bahasa &amp; 4-Tier Cloud Engine"index.html:141:            "description": "Konversi 245 ekstensi berkas lintas 12 kategori (Dokumen, Gambar/RAW, Video, Audio, Spreadsheet, Slide, E-book, Arsip, Vektor, CAD, Fon & Paket VZ .vz*) dengan dukungan OCR 6 bahasa dan arsitektur 4-Tier Cloudflare Containers."index.html:149:            "softwareVersion": "v0.6.0-dev",index.html:162:              "245 format berkas lintas 12 kategori (Dokumen, Gambar/RAW, Video, Audio, Spreadsheet, Presentasi, E-book, Arsip, Vektor, CAD, Fon, dan Paket Native .vz*)",index.html:190:                "name": "Changelog (v0.6.0-dev)",
+Thought for 2 minutes 8 seconds
+Edited 1 file
+src/data/i18n.ts
+Edited 1 file
+src/utils/seoAndCrawlerAssets.ts
+Edited 1 file
+index.html
+Edited 1 file
+metadata.json
+Read file
+Read 1 file: src/data/integrationSnippets.ts from line 0 to line 44
+Read file
+Read 1 file: src/components/EcosystemIntegrationView.tsx from line 104 to line 204
+Thought for 24 seconds
+Edited 1 file
+src/data/integrationSnippets.ts
+Edited 1 file
+src/components/EcosystemIntegrationView.tsx
+Edited 1 file
+src/utils/browserMediaEngine.ts
+Read file
+Read 1 file: src/utils/securityAndApi.test.ts from line 134 to line 444
+Read file
+Read 1 file: src/utils/converterEngine.test.ts from line 214 to line 309
+Thought for 27 seconds
+Read file
+Read 1 file: src/utils/comprehensiveFeatures.test.ts from line 619 to line 651
+Edited 1 file
+src/utils/securityAndApi.test.ts
+Edited 1 file
+src/utils/converterEngine.test.ts
+Thought for 27 seconds
+Edited 1 file
+src/utils/comprehensiveFeatures.test.ts
+Ran command
+npx --yes tsx --test src/utils/*.test.ts
+<truncated 24 bytes>
+ads back WAV RIFF LIST/INFO metadata tags      ---      duration_ms: 0.755422      type: 'test'      ...    1..4ok 41 - Real Binary Metadata Round-Trip Verification (JPEG, PNG, WebP, WAV)  ---  duration_ms: 4.719471  type: 'suite'  ...# Subtest: PDF Custom Page Units (mm/cm/in/ft), Info Dictionary & Office/E-book Metadata Round-Trip    # Subtest: converts mm, cm, in, and ft accurately to PDF points (72 pt/in)    ok 1 - converts mm, cm, in, and ft accurately to PDF points (72 pt/in)      ---      duration_ms: 0.343163      type: 'test'      ...    # Subtest: writes custom cm/in PDF dimensions and all 6 PDF Info Dictionary tags accurately    ok 2 - writes custom cm/in PDF dimensions and all 6 PDF Info Dictionary tags accurately      ---      duration_ms: 94.346815      type: 'test'      ...    # Subtest: embeds full docProps/core.xml + app.xml in DOCX and meta.xml in ODT    ok 3 - embeds full docProps/core.xml + app.xml in DOCX and meta.xml in ODT      ---      duration_ms: 52.959692      type: 'test'      ...    # Subtest: embeds full metadata in XLSX and ODS workbooks    ok 4 - embeds full metadata in XLSX and ODS workbooks      ---      duration_ms: 20.647648      type: 'test'      ...    # Subtest: embeds full Dublin Core metadata (title, creator, language, publisher, ISBN, description) in EPUB    ok 5 - embeds full Dublin Core metadata (title, creator, language, publisher, ISBN, description) in EPUB      ---      duration_ms: 34.498752      type: 'test'      ...    1..5ok 42 - PDF Custom Page Units (mm/cm/in/ft), Info Dictionary & Office/E-book Metadata Round-Trip  ---  duration_ms: 203.334407  type: 'suite'  ...# Subtest: CORS origin allowlist permits only *.vz.gay origins and rejects untrusted domainsok 43 - CORS origin allowlist permits only *.vz.gay origins and rejects untrusted domains  ---  duration_ms: 1.573222  type: 'test'  ...# Subtest: R2 object key sanitizer rejects path traversal, leading slash, and unsafe charactersok 44 - R2 object key sanitizer rejects path traversal, leading slash, and unsafe characters  ---  duration_ms: 0.515009  type: 'test'  ...# Subtest: SSRF guard validates MEDIA_WORKER_URL strictly to HTTPS in productionok 45 - SSRF guard validates MEDIA_WORKER_URL strictly to HTTPS in production  ---  duration_ms: 0.647643  type: 'test'  ...# Subtest: HMAC-SHA256 webhook signature and timing-safe secret comparison work accuratelyok 46 - HMAC-SHA256 webhook signature and timing-safe secret comparison work accurately  ---  duration_ms: 25.722789  type: 'test'  ...# Subtest: Galbay SSO verifier handles guest mode and local preview safelyok 47 - Galbay SSO verifier handles guest mode and local preview safely  ---  duration_ms: 356.738908  type: 'test'  ...# Subtest: Official Auth0 SPA configuration resolves Galbay SSO tenant accounts.vz.gay and convert.vz.gay originok 48 - Official Auth0 SPA configuration resolves Galbay SSO tenant accounts.vz.gay and convert.vz.gay origin  ---  duration_ms: 125.749023  type: 'test'  ...# Subtest: Dynamic quota policy enforces SSO tier limits (128/64/256/768 MB, 50 files) and Guest divisor (/4: 32/16/64/192 MB, 20 files)ok 49 - Dynamic quota policy enforces SSO tier limits (128/64/256/768 MB, 50 files) and Guest divisor (/4: 32/16/64/192 MB, 20 files)  ---  duration_ms: 9.017791  type: 'test'  ...# Subtest: N-to-M cross-conversion matrix provides expanded cross-category targets across all 12 categoriesok 50 - N-to-M cross-conversion matrix provides expanded cross-category targets across all 12 categories  ---  duration_ms: 1.259876  type: 'test'  ...# Subtest: Hybrid FFmpeg Router supports all 5 modes, 50:50 rotation, instant failover, and 5-minute circuit breaker cooldownok 51 - Hybrid FFmpeg Router supports all 5 modes, 50:50 rotation, instant failover, and 5-minute circuit breaker cooldown  ---  duration_ms: 5.471369  type: 'test'  ...# Subtest: Admin RBAC denies public Galbay SSO members and permits only ADMIN_EMAILS allowlist or X-VZ-Admin-Secretok 52 - Admin RBAC denies public Galbay SSO members and permits only ADMIN_EMAILS allowlist or X-VZ-Admin-Secret  ---  duration_ms: 3.902764  type: 'test'  ...# Subtest: Security regression: blocks private/metadata HTTPS URLs, neutralizes filename path traversal in R2 keys, and enforces verified email + JWT exp/issok 53 - Security regression: blocks private/metadata HTTPS URLs, neutralizes filename path traversal in R2 keys, and enforces verified email + JWT exp/iss  ---  duration_ms: 15.600056  type: 'test'  ...# Subtest: 3-Hour Share Links build confined R2 keys, custom CDN URLs (convert.vz.cdn.jajanserver.biz.id), and strict expiry checksok 54 - 3-Hour Share Links build confined R2 keys, custom CDN URLs (convert.vz.cdn.jajanserver.biz.id), and strict expiry checks  ---  duration_ms: 3.282368  type: 'test'  ...# Subtest: v0.4.0-dev SEO & AI Crawler generators produce valid dynamic 1200x630 OG cards, monogram icons, llms/llvm indexes, and Changelog route metaok 55 - v0.4.0-dev SEO & AI Crawler generators produce valid dynamic 1200x630 OG cards, monogram icons, llms/llvm indexes, and Changelog route meta  ---  duration_ms: 29.738977  type: 'test'  ...# Subtest: v0.4.0-dev SSO Auth0 security hardening enforces SHA-256 session cache eviction, CSRF guard, CSP header, and storage integrity checksumsok 56 - v0.4.0-dev SSO Auth0 security hardening enforces SHA-256 session cache eviction, CSRF guard, CSP header, and storage integrity checksums  ---  duration_ms: 7.673075  type: 'test'  ...# Subtest: v0.5.0-dev Multi-Browser/Multi-OS PWA & Device Capability Detector verifies compatible browsers (Chrome, Firefox, Opera, Safari), shades incompatible browsers (Internet Explorer, ADM, Opera Mini, In-App WebView), and dynamically resolves offline formatsok 57 - v0.5.0-dev Multi-Browser/Multi-OS PWA & Device Capability Detector verifies compatible browsers (Chrome, Firefox, Opera, Safari), shades incompatible browsers (Internet Explorer, ADM, Opera Mini, In-App WebView), and dynamically resolves offline formats  ---  duration_ms: 9.432693  type: 'test'  ...# Subtest: Cloud job upload regression: confined R2 input key sanitizer, HTML-safe JSON parser, and single-statement Worker D1 DDLok 58 - Cloud job upload regression: confined R2 input key sanitizer, HTML-safe JSON parser, and single-statement Worker D1 DDL  ---  duration_ms: 7.394326  type: 'test'  ...# Subtest: R2 Multipart Chunked Upload (20 MiB parts up to 768 MiB), HMAC internal R2 streaming URLs across all 4 containers (Cloudflare & Azure), and public lifecycle statusesok 59 - R2 Multipart Chunked Upload (20 MiB parts up to 768 MiB), HMAC internal R2 streaming URLs across all 4 containers (Cloudflare & Azure), and public lifecycle statuses  ---  duration_ms: 21.101346  type: 'test'  ...# Subtest: Zero-outbound-egress Direct Response Stream pipes Cloudflare Container output to R2 in 8 MiB chunks without full-file RAM buffering while preserving Azure r2-streamok 60 - Zero-outbound-egress Direct Response Stream pipes Cloudflare Container output to R2 in 8 MiB chunks without full-file RAM buffering while preserving Azure r2-stream  ---  duration_ms: 164.783535  type: 'test'  ...# Subtest: SPA fallback triggers for direct /s/<token> links (new tab / QR / curl), SPA views, and SEO pairs including compound .tar.gzok 61 - SPA fallback triggers for direct /s/<token> links (new tab / QR / curl), SPA views, and SEO pairs including compound .tar.gz  ---  duration_ms: 2.895945  type: 'test'  ...# Subtest: computeMissingD1Migrations executes zero ALTER TABLE queries when all columns already exist (zero d1_run ERROR noise)ok 62 - computeMissingD1Migrations executes zero ALTER TABLE queries when all columns already exist (zero d1_run ERROR noise)  ---  duration_ms: 2.769636  type: 'test'  ...# Subtest: wrangler.toml, cloudflare/worker-convert.ts, and vite.config.ts wire SPA fallback, PRAGMA D1 check, and aistudio precache ignoreok 63 - wrangler.toml, cloudflare/worker-convert.ts, and vite.config.ts wire SPA fallback, PRAGMA D1 check, and aistudio precache ignore  ---  duration_ms: 4.66839  type: 'test'  ...1..63# tests 96# suites 19# pass 93# fail 3# cancelled 0# skipped 0# todo 0# duration_ms 4743.792098
+Ran command
+npx --yes tsx --test --test-reporter=spec src/utils/comprehensiveFeatures.test.ts src/utils/converterEngine.test.ts 2>&1 | grep -A 15 -E "✖|not ok|AssertionError"
+  ✖ converts Adobe/Corel XML, ZIP, Swatch, and LUT formats locally in browser without DOM (6.651971ms)✖ v0.8.0 Adobe & Corel 32-format expansion and local parser engine (9.284475ms)▶ v0.8.0 2-mode OCR Searchable Text PDF and copy-protection options  ✔ sanitizes ocrMode, ocrPdfSubMode, and ocrCopyProtectionPin (auto-disabling pdfAllowCopy) (0.526525ms)  ✖ builds non-overlapping Dual-Layer and Reflowed Clean Searchable PDFs locally (0.507658ms)✖ v0.8.0 2-mode OCR Searchable Text PDF and copy-protection options (1.222364ms)▶ v0.8.0 4-pool Azure Container Apps parity and 50:50 Round-Robin routing  ✔ alternates 50:50 between Cloudflare and Azure across ALL 4 pools in auto_rotate_hybrid mode (3.168105ms)  ✔ verifies all 4 Dockerfiles, Worker routing, wrangler.toml, SEO, and Changelog v0.8.0 parity (3.166427ms)✔ v0.8.0 4-pool Azure Container Apps parity and 50:50 Round-Robin routing (6.579555ms)✔ format catalog covers 245 formats across 12 categories, compound .tar.*, OCR flags, and 4-tier routing (1.954235ms)✔ PPTX slide extraction parses OOXML slides cleanly with OCR flag (29.332814ms)✔ dynamic SEO route resolver handles format pairs including compound extensions for Cloudflare HTMLRewriter (0.658581ms)✔ tabular engine round-trips CSV <-> XLSX <-> ODS <-> JSON <-> YAML <-> XML accurately (33.450033ms)✔ document engine round-trips Markdown <-> DOCX <-> ODT <-> HTML <-> PDF cleanly (108.514888ms)✔ PDF Studio merges, splits, rotates, and watermarks PDFs accurately (38.331351ms)✔ VZ Open Package v2.0.0 (.vzdoc & .vzsheet) builder, inspector, and Zip-Slip sanitizer work securely (24.484357ms)✖ exhaustive 286-format N->M routing has zero local-vs-cloud deadlocks (including Adobe/Corel, docx->epub and archive->zip) (12.746856ms)✔ VZ Desk (nabhan-rp/vzdesk) and VZ Library (nabhan-rp/vzlibrary) full v2 schema parity and SHA-256 tamper protection (60.56497ms)✔ wrangler.toml configures Cloudflare Workers Observability (logs, traces, issue_detection) (1.849145ms)ℹ tests 34ℹ suites 9ℹ pass 31ℹ fail 3ℹ cancelled 0ℹ skipped 0ℹ todo 0ℹ duration_ms 1437.249609✖ failing tests:test at src/utils/comprehensiveFeatures.test.ts:677:3✖ converts Adobe/Corel XML, ZIP, Swatch, and LUT formats locally in browser without DOM (6.651971ms)  TypeError: convertAdobeCorelLocally is not a function      at TestContext.<anonymous> (/app/applet/src/utils/comprehensiveFeatures.test.ts:694:27)      at async Test.run (node:internal/test_runner/test:1054:7)      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)test at src/utils/comprehensiveFeatures.test.ts:761:3✖ builds non-overlapping Dual-Layer and Reflowed Clean Searchable PDFs locally (0.507658ms)  ReferenceError: createTestPdf is not defined      at TestContext.<anonymous> (/app/applet/src/utils/comprehensiveFeatures.test.ts:763:23)      at async Test.run (node:internal/test_runner/test:1054:7)      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7)test at src/utils/converterEngine.test.ts:235:1✖ exhaustive 286-format N->M routing has zero local-vs-cloud deadlocks (including Adobe/Corel, docx->epub and archive->zip) (12.746856ms)  AssertionError [ERR_ASSERTION]: Found local-vs-cloud routing deadlocks: aepx->json (browser_edge), aepx->csv (browser_edge), fdf->vzform (browser_edge), fdf->json (browser_edge), fdf->csv (browser_edge), idml->json (browser_edge), idml->csv (browser_edge), mif->json (browser_edge), mif->csv (browser_edge), prproj->json (browser_edge), prproj->csv (browser_edge), xfdf->vzform (browser_edge), xfdf->json (browser_edge), xfdf->csv (browser_edge), xmp->json (browser_edge), xmp->csv (browser_edge)  + actual - expected    + [  +   'aepx->json (browser_edge)',  +   'aepx->csv (browser_edge)',  +   'fdf->vzform (browser_edge)',  +   'fdf->json (browser_edge)',  +   'fdf->csv (browser_edge)',  +   'idml->json (browser_edge)',  +   'idml->csv (browser_edge)',  +   'mif->json (browser_edge)',  +   'mif->csv (browser_edge)',  +   'prproj->json (browser_edge)',  +   'prproj->csv (browser_edge)',  +   'xfdf->vzform (browser_edge)',
+Thought for 10 seconds
+Read file
+Read 1 file: src/utils/adobeCorelEngine.ts from line 0 to line 99
+Read file
+Read 1 file: src/utils/adobeCorelEngine.ts from line 349 to line 479
+Read file
+Read 1 file: src/utils/comprehensiveFeatures.test.ts from line 0 to line 64
+Read file
+Read 1 file: src/utils/adobeCorelEngine.ts from line 779 to line 864
+Read file
+Read 1 file: src/utils/adobeCorelEngine.ts from line 729 to line 784
+Thought for 35 seconds
+Edited 1 file
+src/utils/comprehensiveFeatures.test.ts
+Edited 1 file
+src/utils/converterEngine.test.ts
+Ran command
+npx --yes tsx --test src/utils/*.test.ts
+<truncated 24 bytes>
+reads back WAV RIFF LIST/INFO metadata tags      ---      duration_ms: 0.723812      type: 'test'      ...    1..4ok 41 - Real Binary Metadata Round-Trip Verification (JPEG, PNG, WebP, WAV)  ---  duration_ms: 4.926736  type: 'suite'  ...# Subtest: PDF Custom Page Units (mm/cm/in/ft), Info Dictionary & Office/E-book Metadata Round-Trip    # Subtest: converts mm, cm, in, and ft accurately to PDF points (72 pt/in)    ok 1 - converts mm, cm, in, and ft accurately to PDF points (72 pt/in)      ---      duration_ms: 0.553077      type: 'test'      ...    # Subtest: writes custom cm/in PDF dimensions and all 6 PDF Info Dictionary tags accurately    ok 2 - writes custom cm/in PDF dimensions and all 6 PDF Info Dictionary tags accurately      ---      duration_ms: 91.206147      type: 'test'      ...    # Subtest: embeds full docProps/core.xml + app.xml in DOCX and meta.xml in ODT    ok 3 - embeds full docProps/core.xml + app.xml in DOCX and meta.xml in ODT      ---      duration_ms: 56.157077      type: 'test'      ...    # Subtest: embeds full metadata in XLSX and ODS workbooks    ok 4 - embeds full metadata in XLSX and ODS workbooks      ---      duration_ms: 25.928248      type: 'test'      ...    # Subtest: embeds full Dublin Core metadata (title, creator, language, publisher, ISBN, description) in EPUB    ok 5 - embeds full Dublin Core metadata (title, creator, language, publisher, ISBN, description) in EPUB      ---      duration_ms: 34.855538      type: 'test'      ...    1..5ok 42 - PDF Custom Page Units (mm/cm/in/ft), Info Dictionary & Office/E-book Metadata Round-Trip  ---  duration_ms: 209.454924  type: 'suite'  ...# Subtest: CORS origin allowlist permits only *.vz.gay origins and rejects untrusted domainsok 43 - CORS origin allowlist permits only *.vz.gay origins and rejects untrusted domains  ---  duration_ms: 2.519588  type: 'test'  ...# Subtest: R2 object key sanitizer rejects path traversal, leading slash, and unsafe charactersok 44 - R2 object key sanitizer rejects path traversal, leading slash, and unsafe characters  ---  duration_ms: 0.530126  type: 'test'  ...# Subtest: SSRF guard validates MEDIA_WORKER_URL strictly to HTTPS in productionok 45 - SSRF guard validates MEDIA_WORKER_URL strictly to HTTPS in production  ---  duration_ms: 1.068639  type: 'test'  ...# Subtest: HMAC-SHA256 webhook signature and timing-safe secret comparison work accuratelyok 46 - HMAC-SHA256 webhook signature and timing-safe secret comparison work accurately  ---  duration_ms: 58.07316  type: 'test'  ...# Subtest: Galbay SSO verifier handles guest mode and local preview safelyok 47 - Galbay SSO verifier handles guest mode and local preview safely  ---  duration_ms: 515.588255  type: 'test'  ...# Subtest: Official Auth0 SPA configuration resolves Galbay SSO tenant accounts.vz.gay and convert.vz.gay originok 48 - Official Auth0 SPA configuration resolves Galbay SSO tenant accounts.vz.gay and convert.vz.gay origin  ---  duration_ms: 141.714834  type: 'test'  ...# Subtest: Dynamic quota policy enforces SSO tier limits (128/64/256/768 MB, 50 files) and Guest divisor (/4: 32/16/64/192 MB, 20 files)ok 49 - Dynamic quota policy enforces SSO tier limits (128/64/256/768 MB, 50 files) and Guest divisor (/4: 32/16/64/192 MB, 20 files)  ---  duration_ms: 8.021637  type: 'test'  ...# Subtest: N-to-M cross-conversion matrix provides expanded cross-category targets across all 12 categoriesok 50 - N-to-M cross-conversion matrix provides expanded cross-category targets across all 12 categories  ---  duration_ms: 2.197498  type: 'test'  ...# Subtest: Hybrid FFmpeg Router supports all 5 modes, 50:50 rotation, instant failover, and 5-minute circuit breaker cooldownok 51 - Hybrid FFmpeg Router supports all 5 modes, 50:50 rotation, instant failover, and 5-minute circuit breaker cooldown  ---  duration_ms: 5.653113  type: 'test'  ...# Subtest: Admin RBAC denies public Galbay SSO members and permits only ADMIN_EMAILS allowlist or X-VZ-Admin-Secretok 52 - Admin RBAC denies public Galbay SSO members and permits only ADMIN_EMAILS allowlist or X-VZ-Admin-Secret  ---  duration_ms: 8.938858  type: 'test'  ...# Subtest: Security regression: blocks private/metadata HTTPS URLs, neutralizes filename path traversal in R2 keys, and enforces verified email + JWT exp/issok 53 - Security regression: blocks private/metadata HTTPS URLs, neutralizes filename path traversal in R2 keys, and enforces verified email + JWT exp/iss  ---  duration_ms: 4.072541  type: 'test'  ...# Subtest: 3-Hour Share Links build confined R2 keys, custom CDN URLs (convert.vz.cdn.jajanserver.biz.id), and strict expiry checksok 54 - 3-Hour Share Links build confined R2 keys, custom CDN URLs (convert.vz.cdn.jajanserver.biz.id), and strict expiry checks  ---  duration_ms: 3.950507  type: 'test'  ...# Subtest: v0.4.0-dev SEO & AI Crawler generators produce valid dynamic 1200x630 OG cards, monogram icons, llms/llvm indexes, and Changelog route metaok 55 - v0.4.0-dev SEO & AI Crawler generators produce valid dynamic 1200x630 OG cards, monogram icons, llms/llvm indexes, and Changelog route meta  ---  duration_ms: 14.438311  type: 'test'  ...# Subtest: v0.4.0-dev SSO Auth0 security hardening enforces SHA-256 session cache eviction, CSRF guard, CSP header, and storage integrity checksumsok 56 - v0.4.0-dev SSO Auth0 security hardening enforces SHA-256 session cache eviction, CSRF guard, CSP header, and storage integrity checksums  ---  duration_ms: 6.706489  type: 'test'  ...# Subtest: v0.5.0-dev Multi-Browser/Multi-OS PWA & Device Capability Detector verifies compatible browsers (Chrome, Firefox, Opera, Safari), shades incompatible browsers (Internet Explorer, ADM, Opera Mini, In-App WebView), and dynamically resolves offline formatsok 57 - v0.5.0-dev Multi-Browser/Multi-OS PWA & Device Capability Detector verifies compatible browsers (Chrome, Firefox, Opera, Safari), shades incompatible browsers (Internet Explorer, ADM, Opera Mini, In-App WebView), and dynamically resolves offline formats  ---  duration_ms: 8.331401  type: 'test'  ...# Subtest: Cloud job upload regression: confined R2 input key sanitizer, HTML-safe JSON parser, and single-statement Worker D1 DDLok 58 - Cloud job upload regression: confined R2 input key sanitizer, HTML-safe JSON parser, and single-statement Worker D1 DDL  ---  duration_ms: 6.969792  type: 'test'  ...# Subtest: R2 Multipart Chunked Upload (20 MiB parts up to 768 MiB), HMAC internal R2 streaming URLs across all 4 containers (Cloudflare & Azure), and public lifecycle statusesok 59 - R2 Multipart Chunked Upload (20 MiB parts up to 768 MiB), HMAC internal R2 streaming URLs across all 4 containers (Cloudflare & Azure), and public lifecycle statuses  ---  duration_ms: 17.509875  type: 'test'  ...# Subtest: Zero-outbound-egress Direct Response Stream pipes Cloudflare Container output to R2 in 8 MiB chunks without full-file RAM buffering while preserving Azure r2-streamok 60 - Zero-outbound-egress Direct Response Stream pipes Cloudflare Container output to R2 in 8 MiB chunks without full-file RAM buffering while preserving Azure r2-stream  ---  duration_ms: 127.625581  type: 'test'  ...# Subtest: SPA fallback triggers for direct /s/<token> links (new tab / QR / curl), SPA views, and SEO pairs including compound .tar.gzok 61 - SPA fallback triggers for direct /s/<token> links (new tab / QR / curl), SPA views, and SEO pairs including compound .tar.gz  ---  duration_ms: 3.270789  type: 'test'  ...# Subtest: computeMissingD1Migrations executes zero ALTER TABLE queries when all columns already exist (zero d1_run ERROR noise)ok 62 - computeMissingD1Migrations executes zero ALTER TABLE queries when all columns already exist (zero d1_run ERROR noise)  ---  duration_ms: 2.648957  type: 'test'  ...# Subtest: wrangler.toml, cloudflare/worker-convert.ts, and vite.config.ts wire SPA fallback, PRAGMA D1 check, and aistudio precache ignoreok 63 - wrangler.toml, cloudflare/worker-convert.ts, and vite.config.ts wire SPA fallback, PRAGMA D1 check, and aistudio precache ignore  ---  duration_ms: 2.744416  type: 'test'  ...1..63# tests 96# suites 19# pass 95# fail 1# cancelled 0# skipped 0# todo 0# duration_ms 4538.05799
+Ran command
+npx --yes tsx --test --test-reporter=spec src/utils/comprehensiveFeatures.test.ts 2>&1 | grep -A 12 "✖"
+  ✖ builds non-overlapping Dual-Layer and Reflowed Clean Searchable PDFs locally (11.082192ms)✖ v0.8.0 2-mode OCR Searchable Text PDF and copy-protection options (11.920257ms)▶ v0.8.0 4-pool Azure Container Apps parity and 50:50 Round-Robin routing  ✔ alternates 50:50 between Cloudflare and Azure across ALL 4 pools in auto_rotate_hybrid mode (4.749252ms)  ✔ verifies all 4 Dockerfiles, Worker routing, wrangler.toml, SEO, and Changelog v0.8.0 parity (3.593935ms)✔ v0.8.0 4-pool Azure Container Apps parity and 50:50 Round-Robin routing (8.601493ms)ℹ tests 24ℹ suites 9ℹ pass 23ℹ fail 1ℹ cancelled 0ℹ skipped 0ℹ todo 0ℹ duration_ms 1319.21654--✖ failing tests:test at src/utils/comprehensiveFeatures.test.ts:761:3✖ builds non-overlapping Dual-Layer and Reflowed Clean Searchable PDFs locally (11.082192ms)  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:  + actual - expected    + undefined  - true        at TestContext.<anonymous> (/app/applet/src/utils/comprehensiveFeatures.test.ts:775:12)      at async Test.run (node:internal/test_runner/test:1054:7)      at async Suite.processPendingSubtests (node:internal/test_runner/test:744:7) {    generatedMessage: true,    code: 'ERR_ASSERTION',    actual: undefined,
+Read file
+Read 1 file: src/utils/pdfAdvancedStudioEngine.ts from line 779 to line 949
+Read file
+Read 1 file: src/utils/pdfAdvancedStudioEngine.ts from line 1239 to line 1388

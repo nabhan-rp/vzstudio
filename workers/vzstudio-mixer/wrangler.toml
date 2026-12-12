@@ -1,0 +1,45 @@
+name = "vzstudio-mixer"
+main = "worker.ts"
+compatibility_date = "2026-03-01"
+compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
+workers_dev = true
+
+routes = [
+  { pattern = "studio.vz.gay/mixer/*", zone_name = "vz.gay" }
+]
+
+[assets]
+directory = "../../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+run_worker_first = true
+
+[[d1_databases]]
+binding = "STUDIO_DB"
+database_name = "vz-studio-db"
+database_id = "replace-with-d1-id"
+
+[[kv_namespaces]]
+binding = "STUDIO_KV"
+id = "replace-with-kv-id"
+
+[[r2_buckets]]
+binding = "MEDIA_TEMP_R2"
+bucket_name = "vz-studio-temp"
+
+[[durable_objects.bindings]]
+name = "STUDIO_COLLAB_DO"
+class_name = "StudioCollabRoomDO"
+script_name = "vzstudio"
+
+[[services]]
+binding = "VZACCOUNTS"
+service = "vzaccounts"
+
+[[services]]
+binding = "VZMEDIA"
+service = "vzmedia"
+
+[vars]
+APP_URL = "https://studio.vz.gay/mixer"
+TEMP_RETENTION_SECONDS = "10800"

@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" fill="none">
+  <defs>
+    <linearGradient id="bgGrad" x1="0" y1="0" x2="1200" y2="630" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0D11" />
+      <stop offset="55%" stop-color="#111827" />
+      <stop offset="100%" stop-color="#0F172A" />
+    </linearGradient>
+    <linearGradient id="monoGrad" x1="0" y1="0" x2="88" y2="88" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8" />
+      <stop offset="100%" stop-color="#3B82F6" />
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bgGrad)" />
+  <rect x="44" y="44" width="1112" height="542" rx="24" fill="#13161C" stroke="#232732" stroke-width="2" />
+  <g transform="translate(88, 84)">
+    <rect width="72" height="72" rx="16" fill="url(#monoGrad)" />
+    <path d="M44 14H57M57 14L53 10M57 14L53 18" stroke="#BFDBFE" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M57 21H44M44 21L48 17M44 21L48 25" stroke="#93C5FD" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M14 27L23 53L32 27" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M38 30H56L38 53H57" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />
+    <text x="92" y="34" fill="#F8FAFC" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="28" font-weight="700">VZ Convert</text>
+    <text x="92" y="60" fill="#60A5FA" font-family="'JetBrains Mono', monospace" font-size="18" font-weight="500">convert.vz.gay · v0.8.0-dev · Galbay SSO</text>
+  </g>
+  <text x="88" y="236" fill="#FFFFFF" font-family="'Plus Jakarta Sans', system-ui, sans-serif" font-size="46" font-weight="700">Konverter File Multi-Ekstensi &amp; OCR 2-Mode</text>
+  <text x="88" y="288" fill="#94A3B8" font-family="'DM Sans', system-ui, sans-serif" font-size="23" font-weight="400">286 Format · 12 Kategori · Adobe &amp; Corel · Hybrid 4-Pool CF ↔ Azure · Auto-Hapus 3 Jam</text>
+  <g transform="translate(88, 326)">
+    <rect x="0" y="0" width="1024" height="72" rx="12" fill="#181C24" stroke="#2A303E" />
+    <text x="24" y="29" fill="#60A5FA" font-family="'JetBrains Mono', monospace" font-size="14" font-weight="600">286 EKSTENSI · 12 KATEGORI · REST API V1 · 50:50 HYBRID</text>
+    <text x="24" y="54" fill="#E2E8F0" font-family="'DM Sans', system-ui, sans-serif" font-size="17" font-weight="500">Terintegrasi dengan VZ Desk, VZ Forms, VZ Builder, VZ Work &amp; VZ Files</text>
+  </g>
+  <g transform="translate(88, 416)">
+    <rect x="0" y="0" width="244" height="84" rx="12" fill="#151922" stroke="#232732" />
+    <text x="18" y="30" fill="#60A5FA" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="600">TIER 1 · BROWSER / EDGE</text>
+    <text x="18" y="54" fill="#F1F5F9" font-family="'Plus Jakarta Sans', sans-serif" font-size="15" font-weight="700">Wasm · Canvas · .vz*</text>
+    <text x="18" y="72" fill="#94A3B8" font-family="'JetBrains Mono', monospace" font-size="11">Zero Server Upload</text>
+
+    <rect x="260" y="0" width="244" height="84" rx="12" fill="#151922" stroke="#232732" />
+    <text x="278" y="30" fill="#34D399" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="600">TIER 2 · OFFICE &amp; ASSET</text>
+    <text x="278" y="54" fill="#F1F5F9" font-family="'Plus Jakarta Sans', sans-serif" font-size="15" font-weight="700">LibreOffice · OCR · RAW</text>
+    <text x="278" y="72" fill="#94A3B8" font-family="'JetBrains Mono', monospace" font-size="11">basic &amp; lite · 6 Bahasa</text>
+
+    <rect x="520" y="0" width="244" height="84" rx="12" fill="#151922" stroke="#232732" />
+    <text x="538" y="30" fill="#FBBF24" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="600">TIER 3 · HYBRID FFMPEG</text>
+    <text x="538" y="54" fill="#F1F5F9" font-family="'Plus Jakarta Sans', sans-serif" font-size="15" font-weight="700">Video &amp; Audio Pro</text>
+    <text x="538" y="72" fill="#94A3B8" font-family="'JetBrains Mono', monospace" font-size="11">standard-2 · Failover</text>
+
+    <rect x="780" y="0" width="244" height="84" rx="12" fill="#151922" stroke="#232732" />
+    <text x="798" y="30" fill="#C084FC" font-family="'JetBrains Mono', monospace" font-size="12" font-weight="600">TIER 4 · NICHE ENGINE</text>
+    <text x="798" y="54" fill="#F1F5F9" font-family="'Plus Jakarta Sans', sans-serif" font-size="15" font-weight="700">Calibre · Inkscape · CAD</text>
+    <text x="798" y="72" fill="#94A3B8" font-family="'JetBrains Mono', monospace" font-size="11">standard-1 · Scale-to-0</text>
+  </g>
+  <text x="88" y="544" fill="#64748B" font-family="'JetBrains Mono', monospace" font-size="15">PT Galeri Langkah Bahagia Yuwana ("galbay") · Republik Indonesia · Ekosistem vz.gay (desk · builder · work · files)</text>
+</svg>
