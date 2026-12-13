@@ -216,17 +216,17 @@ export const AuthSsoModal: React.FC<AuthSsoModalProps> = ({
                       ? 'Anggota Akun VZ'
                       : 'VZ Account Member'}
                 </span>
-                <span aria-hidden="true">·</span>
-                <span className="text-emerald-700 dark:text-emerald-400 font-medium">
-                  {isId ? 'Kuota Aktif 4×' : '4× Active Quota'}
-                </span>
               </div>
             </div>
           ) : (
             <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              {isId
-                ? 'Konversi lokal tetap gratis tanpa wajib masuk. Masuk dengan Akun VZ untuk kuota unggah 4× lebih besar, antrean prioritas, dan sinkronisasi riwayat lintas ekosistem vz.gay.'
-                : 'Local browser conversions stay free with no login required. Sign in with your VZ Account for 4× upload quotas, priority queues, and synced history across vz.gay.'}
+              {accountsConfig.surface === 'photo'
+                ? isId
+                  ? 'Jelajahi dan cari foto tanpa wajib masuk. Masuk dengan Akun VZ untuk menyimpan papan kurasi, mengunggah galeri, dan menyinkronkan profil VZ Photo secara terpisah.'
+                  : 'Browse and search photos without logging in. Sign in with your VZ Account to save curated boards, upload images, and keep your VZ Photo session independent.'
+                : isId
+                  ? 'Editor desain, video, dan DJ mixer tetap gratis langsung di browser. Masuk dengan Akun VZ untuk kolaborasi waktu nyata, sinkronisasi proyek cloud pribadi, dan riwayat di myaccount.vz.gay.'
+                  : 'Design, video, and DJ mixer editors stay free right in your browser. Sign in with your VZ Account for real-time collaboration, personal cloud project sync, and myaccount.vz.gay history.'}
             </p>
           )}
 
@@ -358,21 +358,43 @@ export const AuthSsoModal: React.FC<AuthSsoModalProps> = ({
               </div>
             </div>
             <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300 leading-relaxed list-disc pl-4">
-              <li className="tabular-nums">
-                {isId
-                  ? 'Kuota 4×: hingga 768 MB (video/audio), 256 MB (arsip), 128 MB (gambar/RAW), dan 50 berkas/batch.'
-                  : '4× quota: up to 768 MB (video/audio), 256 MB (archives), 128 MB (images/RAW), and 50 files/batch.'}
-              </li>
-              <li>
-                {isId
-                  ? 'Antrean prioritas cloud untuk dokumen, PDF OCR 6 bahasa, dan media besar.'
-                  : 'Priority cloud queue for documents, 6-language PDF OCR, and large media.'}
-              </li>
-              <li>
-                {isId
-                  ? 'Sinkronisasi riwayat konversi, tautan berbagi, dan ringkasan aktivitas di myaccount.vz.gay.'
-                  : 'Synced conversion history, share links, and activity summary in myaccount.vz.gay.'}
-              </li>
+              {accountsConfig.surface === 'photo' ? (
+                <>
+                  <li>
+                    {isId
+                      ? 'Buat papan inspirasi publik maupun pribadi dan simpan pin dari pencarian lintas web.'
+                      : 'Create public or private moodboards and save pins from web-wide photo search.'}
+                  </li>
+                  <li>
+                    {isId
+                      ? 'Unggah gambar dan salin tautan pratinjau langsung secara instan.'
+                      : 'Upload images and copy direct preview links instantly.'}
+                  </li>
+                  <li>
+                    {isId
+                      ? 'Sesi VZ Photo terpisah dan tidak otomatis masuk ke layanan lain tanpa persetujuan Anda.'
+                      : 'Your VZ Photo session stays independent from other domains until you sign in there.'}
+                  </li>
+                </>
+              ) : (
+                <>
+                  <li>
+                    {isId
+                      ? 'Kolaborasi langsung pada ruang kanvas Desain, timeline Multimedia, dan meja DJ Mixer.'
+                      : 'Live collaboration across Design canvases, Multimedia timelines, and DJ Mixer decks.'}
+                  </li>
+                  <li>
+                    {isId
+                      ? 'Simpan berkas proyek permanen langsung ke Google Drive, OneDrive, Dropbox, Nextcloud, atau S3 pribadi Anda.'
+                      : 'Save permanent project files directly to your Google Drive, OneDrive, Dropbox, Nextcloud, or personal S3.'}
+                  </li>
+                  <li>
+                    {isId
+                      ? 'Sinkronisasi profil, avatar, dan ringkasan aktivitas melalui myaccount.vz.gay.'
+                      : 'Sync profile, avatar, and activity summary through myaccount.vz.gay.'}
+                  </li>
+                </>
+              )}
             </ul>
           </div>
         </div>

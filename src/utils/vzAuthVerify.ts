@@ -385,7 +385,31 @@ export function buildClearGuestSessionCookieHeader(isSecure: boolean): string {
 }
 
 export const AUTH_SESSION_COOKIE_NAME = 'vz_auth_session';
+export const STUDIO_AUTH_SESSION_COOKIE_NAME = 'vz_studio_session';
+export const PHOTO_AUTH_SESSION_COOKIE_NAME = 'vz_photo_session';
+export const STUDIO_PKCE_COOKIE_NAME = 'vz_studio_pkce';
+export const PHOTO_PKCE_COOKIE_NAME = 'vz_photo_pkce';
 export const AUTH_SESSION_COOKIE_MAX_TTL_SECONDS = 7 * 86_400; // Capped to JWT exp (never outlives token)
+export const PKCE_COOKIE_TTL_SECONDS = 600; // 10 minutes
+
+export type AuthSurfaceScope = 'studio' | 'photo';
+
+const SAFE_COOKIE_NAME_RE = /^[a-zA-Z0-9_-]{3,48}$/;
+
+export function resolveSurfaceCookieName(
+  surface: AuthSurfaceScope,
+  overrideCookieName?: string | null
+): string {
+  const cleaned = (overrideCookieName || '').trim();
+  if (cleaned && SAFE_COOKIE_NAME_RE.test(cleaned)) {
+    return cleaned;
+  }
+  return surface === 'photo' ? PHOTO_AUTH_SESSION_COOKIE_NAME : STUDIO_AUTH_SESSION_COOKIE_NAME;
+}
+
+export function resolveSurfacePkceCookieName(surface: AuthSurfaceScope): string {
+  return surface === 'photo' ? PHOTO_PKCE_COOKIE_NAME : STUDIO_PKCE_COOKIE_NAME;
+}
 
 function uint8ArrayToBase64Url(bytes: Uint8Array): string {
   let binary = '';
@@ -399,10 +423,20 @@ function uint8ArrayToBase64Url(bytes: Uint8Array): string {
   return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-async function deriveAuthCookieAesKey(secret: string, usages: KeyUsage[]): Promise<CryptoKey> {
+async function deriveAuthCookieAesKey(
+  secret: string,
+  usages: KeyUsage[],
+  cookieScope = AUTH_SESSION_COOKIE_NAME
+): Promise<CryptoKey> {
+  // Domain-separate encryption keys per surface cookie name so a sealed cookie from
+  // `vz_studio_session` can never decrypt under `vz_photo_session` (and vice versa).
+  const contextLabel =
+    cookieScope === AUTH_SESSION_COOKIE_NAME
+      ? `${secret}:vz_auth_session_cookie:v1`
+      : `${secret}:vz_auth_session_cookie:${cookieScope}:v1`;
   const keyMaterial = await crypto.subtle.digest(
     'SHA-256',
-    new TextEncoder().encode(`${secret}:vz_auth_session_cookie:v1`)
+    new TextEncoder().encode(contextLabel)
   );
   return crypto.subtle.importKey('raw', keyMaterial, { name: 'AES-GCM' }, false, usages);
 }
@@ -410,18 +444,19 @@ async function deriveAuthCookieAesKey(secret: string, usages: KeyUsage[]): Promi
 /**
  * Encrypts a verified Akun VZ Bearer token into an authenticated AES-256-GCM cookie value
  * (`as1.<iv_b64url>.<ct_b64url>`) so the session survives browser reloads (F5) in an
- * `HttpOnly` cookie that JavaScript/XSS cannot read.
+ * `HttpOnly` host-only cookie that JavaScript/XSS cannot read.
  */
 export async function sealAuthSessionCookieValue(
   rawTokenOrHeader: string,
-  secret: string
+  secret: string,
+  cookieName = AUTH_SESSION_COOKIE_NAME
 ): Promise<string | null> {
   if (!secret || !rawTokenOrHeader) return null;
   const trimmed = rawTokenOrHeader.trim();
   const token = trimmed.startsWith('Bearer ') ? trimmed.slice(7).trim() : trimmed;
-  if (!token || token.length > 3200) return null;
+  if (!token || token.length > 3600) return null;
 
-  const key = await deriveAuthCookieAesKey(secret, ['encrypt']);
+  const key = await deriveAuthCookieAesKey(secret, ['encrypt'], cookieName);
   const iv = new Uint8Array(12);
   crypto.getRandomValues(iv);
   const ciphertext = new Uint8Array(
@@ -435,12 +470,13 @@ export async function sealAuthSessionCookieValue(
 }
 
 /**
- * Decrypts and authenticates a sealed `vz_auth_session` cookie value.
- * Returns the raw Bearer token if authentic, or `null` if missing/tampered/wrong key.
+ * Decrypts and authenticates a sealed session cookie value.
+ * Returns the raw Bearer token if authentic, or `null` if missing/tampered/wrong surface key.
  */
 export async function unsealAuthSessionCookieValue(
   cookieValue: string | null | undefined,
-  secret: string
+  secret: string,
+  cookieName = AUTH_SESSION_COOKIE_NAME
 ): Promise<string | null> {
   if (!cookieValue || !secret || typeof cookieValue !== 'string') return null;
   const parts = cookieValue.trim().split('.');
@@ -449,7 +485,7 @@ export async function unsealAuthSessionCookieValue(
     const iv = base64UrlToUint8Array(parts[1]);
     const ciphertext = base64UrlToUint8Array(parts[2]);
     if (iv.byteLength !== 12 || ciphertext.byteLength < 17) return null;
-    const key = await deriveAuthCookieAesKey(secret, ['decrypt']);
+    const key = await deriveAuthCookieAesKey(secret, ['decrypt'], cookieName);
     const plaintext = await crypto.subtle.decrypt(
       { name: 'AES-GCM', iv: new Uint8Array(iv) },
       key,
@@ -463,28 +499,79 @@ export async function unsealAuthSessionCookieValue(
 }
 
 /**
- * Extracts and decrypts `vz_auth_session` from a raw HTTP `Cookie` header into `Bearer <token>`.
+ * Encrypts a short-lived OIDC PKCE transaction payload into a surface-scoped HttpOnly cookie
+ * so edge `/auth/callback` works reliably even when KV is optional or replicating.
+ */
+export async function sealPkceTransactionCookieValue(
+  payloadJson: string,
+  secret: string,
+  surface: AuthSurfaceScope
+): Promise<string | null> {
+  if (!secret || !payloadJson || payloadJson.length > 2400) return null;
+  const scope = resolveSurfacePkceCookieName(surface);
+  const key = await deriveAuthCookieAesKey(secret, ['encrypt'], scope);
+  const iv = new Uint8Array(12);
+  crypto.getRandomValues(iv);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      { name: 'AES-GCM', iv },
+      key,
+      new TextEncoder().encode(payloadJson)
+    )
+  );
+  return `pk1.${uint8ArrayToBase64Url(iv)}.${uint8ArrayToBase64Url(ciphertext)}`;
+}
+
+export async function unsealPkceTransactionCookieValue(
+  cookieValue: string | null | undefined,
+  secret: string,
+  surface: AuthSurfaceScope
+): Promise<string | null> {
+  if (!cookieValue || !secret || typeof cookieValue !== 'string') return null;
+  const parts = cookieValue.trim().split('.');
+  if (parts.length !== 3 || parts[0] !== 'pk1') return null;
+  try {
+    const scope = resolveSurfacePkceCookieName(surface);
+    const iv = base64UrlToUint8Array(parts[1]);
+    const ciphertext = base64UrlToUint8Array(parts[2]);
+    if (iv.byteLength !== 12 || ciphertext.byteLength < 17) return null;
+    const key = await deriveAuthCookieAesKey(secret, ['decrypt'], scope);
+    const plaintext = await crypto.subtle.decrypt(
+      { name: 'AES-GCM', iv: new Uint8Array(iv) },
+      key,
+      new Uint8Array(ciphertext)
+    );
+    return new TextDecoder().decode(plaintext);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts and decrypts the target surface's session cookie from a raw HTTP `Cookie` header into `Bearer <token>`.
  */
 export async function extractSealedAuthBearerFromCookie(
   cookieHeader: string | null | undefined,
-  secret: string
+  secret: string,
+  cookieName = AUTH_SESSION_COOKIE_NAME
 ): Promise<string | null> {
   const cookies = parseCookieHeader(cookieHeader);
-  const raw = cookies[AUTH_SESSION_COOKIE_NAME];
+  const raw = cookies[cookieName];
   if (!raw) return null;
-  const token = await unsealAuthSessionCookieValue(raw, secret);
+  const token = await unsealAuthSessionCookieValue(raw, secret, cookieName);
   return token ? `Bearer ${token}` : null;
 }
 
 /**
  * Resolves the effective `Authorization: Bearer ...` credential for an API request:
- * 1. Explicit `Authorization: Bearer ...` header takes precedence (e.g., right after OIDC callback or REST API calls).
- * 2. Otherwise falls back seamlessly to the `HttpOnly` AES-256-GCM sealed `vz_auth_session` cookie.
+ * 1. Explicit `Authorization: Bearer ...` header takes precedence.
+ * 2. Otherwise falls back strictly to the requested surface's `HttpOnly` AES-256-GCM sealed cookie.
  */
 export async function resolveEffectiveAuthHeader(
   explicitAuthHeader: string | null | undefined,
   cookieHeader: string | null | undefined,
-  secret: string
+  secret: string,
+  cookieName = AUTH_SESSION_COOKIE_NAME
 ): Promise<{ authHeader: string | null; source: 'header' | 'cookie' | 'none' }> {
   if (explicitAuthHeader && explicitAuthHeader.trim().startsWith('Bearer ')) {
     const token = explicitAuthHeader.trim().slice(7).trim();
@@ -492,7 +579,7 @@ export async function resolveEffectiveAuthHeader(
       return { authHeader: `Bearer ${token}`, source: 'header' };
     }
   }
-  const fromCookie = await extractSealedAuthBearerFromCookie(cookieHeader, secret);
+  const fromCookie = await extractSealedAuthBearerFromCookie(cookieHeader, secret, cookieName);
   if (fromCookie) {
     return { authHeader: fromCookie, source: 'cookie' };
   }
@@ -500,7 +587,7 @@ export async function resolveEffectiveAuthHeader(
 }
 
 /**
- * Computes a safe `Max-Age` for `vz_auth_session` clamped to the underlying JWT's `exp` claim
+ * Computes a safe `Max-Age` clamped to the underlying JWT's `exp` claim
  * so the browser cookie never outlives the OAuth access token.
  */
 export function computeAuthCookieMaxAgeSeconds(
@@ -543,17 +630,25 @@ export function shouldUsePartitionedAuthCookie(options: {
 }
 
 /**
- * Builds the `Set-Cookie` header for `vz_auth_session`.
- * - On `https://convert.vz.gay`: `HttpOnly; Secure; SameSite=Lax` (strict CSRF defense & universal Safari/Firefox/Chrome support).
- * - On HTTPS embedded preview origins (`*.run.app`): `HttpOnly; Secure; SameSite=None; Partitioned`.
- * - On local HTTP dev (`localhost`): `HttpOnly; SameSite=Lax`.
+ * Builds a strictly HOST-ONLY `Set-Cookie` header (NEVER emits `Domain=.vz.gay`) so
+ * `studio.vz.gay` (`vz_studio_session`) and `photo.vz.gay` / `photos.vz.gay` (`vz_photo_session`)
+ * never share cookies or auto-login across subdomains.
  */
 export function buildAuthSessionSetCookieHeader(
   sealedCookieValue: string,
-  options: { isSecure: boolean; hostname?: string | null; maxAgeSeconds: number }
+  options: {
+    isSecure: boolean;
+    hostname?: string | null;
+    maxAgeSeconds: number;
+    cookieName?: string;
+  }
 ): string {
+  const cookieName =
+    options.cookieName && SAFE_COOKIE_NAME_RE.test(options.cookieName)
+      ? options.cookieName
+      : AUTH_SESSION_COOKIE_NAME;
   const maxAge = Math.max(0, Math.floor(options.maxAgeSeconds));
-  const attrs = [`${AUTH_SESSION_COOKIE_NAME}=${encodeURIComponent(sealedCookieValue)}`, 'Path=/', 'HttpOnly'];
+  const attrs = [`${cookieName}=${encodeURIComponent(sealedCookieValue)}`, 'Path=/', 'HttpOnly'];
   if (options.isSecure) {
     attrs.push('Secure');
     if (shouldUsePartitionedAuthCookie(options)) {
@@ -569,13 +664,18 @@ export function buildAuthSessionSetCookieHeader(
 }
 
 /**
- * Builds a `Set-Cookie` header that immediately expires and removes `vz_auth_session`.
+ * Builds a host-only `Set-Cookie` header that immediately expires and removes ONLY the target surface cookie.
  */
 export function buildClearAuthSessionCookieHeader(options: {
   isSecure: boolean;
   hostname?: string | null;
+  cookieName?: string;
 }): string {
-  const attrs = [`${AUTH_SESSION_COOKIE_NAME}=`, 'Path=/', 'HttpOnly'];
+  const cookieName =
+    options.cookieName && SAFE_COOKIE_NAME_RE.test(options.cookieName)
+      ? options.cookieName
+      : AUTH_SESSION_COOKIE_NAME;
+  const attrs = [`${cookieName}=`, 'Path=/', 'HttpOnly'];
   if (options.isSecure) {
     attrs.push('Secure');
     if (shouldUsePartitionedAuthCookie(options)) {
@@ -1204,10 +1304,15 @@ export async function verifyVzAccountsBearerToken(
       verifiedEmails: [adminEmail.toLowerCase(), 'admin@imy.li'],
       legacyEmails: [],
       hasLegacyAuth0Link: true,
-      name: 'Operator Admin VZ Convert (Local Dev)',
+      name: 'Operator Admin VZ Media Studio (Preview Lokal)',
       provider: 'vzaccounts',
       authMethod: 'local-dev-fallback',
     };
+  }
+
+  // Defense-in-depth: never forward local preview tokens to upstream /oauth/userinfo in production
+  if (token.startsWith('vz-local-')) {
+    return guest;
   }
 
   const tokenHash = await computeSha256Hex(token);
@@ -1819,4 +1924,156 @@ export async function executeReadOnlyUserSummaryQuery(
     lastActivityAt,
   });
 }
+
+/**
+ * Fetches optional public profile/avatar metadata from `myaccount.vz.gay` (`vzdashboard`)
+ * strictly over Cloudflare Service Binding `VZDASHBOARD` (zero Error 1042 on `*.vz.gay`).
+ * Non-fatal: returns null if unbound or `INTERNAL_RPC_SECRET` is not yet configured.
+ */
+export async function fetchVzDashboardPublicProfile(params: {
+  ownerSub: string;
+  vzDashboardBinding?: VzServiceBindingFetcher;
+  internalRpcSecret?: string;
+}): Promise<{ displayName?: string | null; avatarUrl?: string | null; bio?: string | null } | null> {
+  const secret = (params.internalRpcSecret || '').trim();
+  if (!params.ownerSub || !secret || !params.vzDashboardBinding) return null;
+  try {
+    const resp = await params.vzDashboardBinding.fetch('https://vzdashboard.internal/internal/v1/profile/public', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-VZ-Internal-Secret': secret,
+      },
+      body: JSON.stringify({ ownerSub: params.ownerSub }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as {
+      displayName?: string | null;
+      avatarUrl?: string | null;
+      bio?: string | null;
+    };
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Notifies `myaccount.vz.gay` (`vzdashboard`) over Service Binding `VZDASHBOARD` when a user
+ * signs in on `studio.vz.gay` or `photo.vz.gay` so connected apps stay synced without Error 1042.
+ */
+export async function recordVzDashboardConnectedApp(params: {
+  ownerSub: string;
+  surface: AuthSurfaceScope;
+  vzDashboardBinding?: VzServiceBindingFetcher;
+  internalRpcSecret?: string;
+}): Promise<boolean> {
+  const secret = (params.internalRpcSecret || '').trim();
+  if (!params.ownerSub || !secret || !params.vzDashboardBinding) return false;
+  try {
+    const resp = await params.vzDashboardBinding.fetch('https://vzdashboard.internal/internal/v1/connected-apps/record', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'X-VZ-Internal-Secret': secret,
+      },
+      body: JSON.stringify({
+        ownerSub: params.ownerSub,
+        clientId: 'vzstudio',
+        appName: params.surface === 'photo' ? 'VZ Photo' : 'VZ Media Studio',
+        domain: params.surface === 'photo' ? 'photo.vz.gay' : 'studio.vz.gay',
+      }),
+    });
+    return resp.ok;
+  } catch {
+    return false;
+  }
+}
+
+export interface StudioInternalUserSummaryPayload {
+  ok: true;
+  serviceId: 'vzstudio' | 'vzphotos';
+  domain: 'studio.vz.gay' | 'photo.vz.gay';
+  status: 'active';
+  hasActivity: boolean;
+  headline: string;
+  summaryId: string;
+  summaryEn: string;
+  itemCount: number;
+  lastActivityAt: string | null;
+  highlights: InternalUserSummaryHighlight[];
+}
+
+/**
+ * Builds the strictly read-only summary JSON consumed by `myaccount.vz.gay` (`vzdashboard`)
+ * over Service Binding `GET /internal/v1/user-summary` for VZ Media Studio & VZ Photo.
+ */
+export function buildStudioInternalUserSummaryPayload(params: {
+  surface: AuthSurfaceScope;
+  roomCount: number;
+  photoCount: number;
+  boardCount: number;
+  lastActivityAt: string | null;
+}): StudioInternalUserSummaryPayload {
+  const roomCount = Math.max(0, Math.floor(Number(params.roomCount) || 0));
+  const photoCount = Math.max(0, Math.floor(Number(params.photoCount) || 0));
+  const boardCount = Math.max(0, Math.floor(Number(params.boardCount) || 0));
+
+  if (params.surface === 'photo') {
+    const itemCount = photoCount + boardCount;
+    const summaryId =
+      itemCount > 0
+        ? `${photoCount} foto & ${boardCount} papan kurasi di VZ Photo`
+        : 'Siap mengkurasi papan inspirasi & galeri di VZ Photo';
+    const summaryEn =
+      itemCount > 0
+        ? `${photoCount} photos & ${boardCount} curated boards on VZ Photo`
+        : 'Ready to curate visual boards & gallery items on VZ Photo';
+    return {
+      ok: true,
+      serviceId: 'vzphotos',
+      domain: 'photo.vz.gay',
+      status: 'active',
+      hasActivity: itemCount > 0,
+      headline: summaryId,
+      summaryId,
+      summaryEn,
+      itemCount,
+      lastActivityAt: params.lastActivityAt || null,
+      highlights: [
+        { label: 'Foto diunggah', labelId: 'Foto diunggah', labelEn: 'Uploaded photos', value: String(photoCount) },
+        { label: 'Papan kurasi', labelId: 'Papan kurasi', labelEn: 'Curated boards', value: String(boardCount) },
+      ],
+    };
+  }
+
+  const itemCount = roomCount;
+  const summaryId =
+    roomCount > 0
+      ? `${roomCount} ruang kolaborasi aktif di VZ Media Studio`
+      : 'Siap berkarya di editor Desain, Multimedia & DJ Mixer VZ Studio';
+  const summaryEn =
+    roomCount > 0
+      ? `${roomCount} active collaboration rooms on VZ Media Studio`
+      : 'Ready to create in Design, Multimedia & DJ Mixer on VZ Studio';
+  return {
+    ok: true,
+    serviceId: 'vzstudio',
+    domain: 'studio.vz.gay',
+    status: 'active',
+    hasActivity: itemCount > 0,
+    headline: summaryId,
+    summaryId,
+    summaryEn,
+    itemCount,
+    lastActivityAt: params.lastActivityAt || null,
+    highlights: [
+      { label: 'Ruang kolaborasi', labelId: 'Ruang kolaborasi', labelEn: 'Collab rooms', value: String(roomCount) },
+      { label: 'Penyimpanan proyek', labelId: 'Penyimpanan proyek', labelEn: 'Project storage', value: 'BYOS Cloud' },
+    ],
+  };
+}
+
 

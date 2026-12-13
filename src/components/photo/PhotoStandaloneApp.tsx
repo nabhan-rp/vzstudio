@@ -9,6 +9,8 @@ import {
   Globe,
   Heart,
   Image as ImageIcon,
+  Lock,
+  MessageSquare,
   Moon,
   Plus,
   Search,
@@ -28,6 +30,15 @@ import type {
   ResolvedStudioRoute,
 } from '../../types/studio';
 import { buildPhotoPath } from '../../utils/studioRouter';
+import { useStudioCollab } from '../../utils/useStudioCollab';
+import type { CollabCommentAnchor } from '../../utils/collabAccessPolicy';
+import {
+  CollabAccessGateOverlay,
+  CollabCursorsOverlay,
+  CollabWorkspaceBar,
+} from '../collab/CollabWorkspaceBar';
+import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
+import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
 
 interface PhotoStandaloneAppProps {
   route: ResolvedStudioRoute;
@@ -72,10 +83,13 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [pinSavedNotice, setPinSavedNotice] = useState<string | null>(null);
 
-  // Boards state
+  // Boards & real-time board collaboration state
   const [activeBoardSlug, setActiveBoardSlug] = useState<string | null>(null);
   const [newBoardTitle, setNewBoardTitle] = useState('');
   const [boardError, setBoardError] = useState<string | null>(null);
+  const [boardShareModalOpen, setBoardShareModalOpen] = useState(false);
+  const [boardCommentsDrawerOpen, setBoardCommentsDrawerOpen] = useState(false);
+  const [focusedBoardPhoto, setFocusedBoardPhoto] = useState<PhotoItem | null>(null);
 
   // Public Image Hosting Uploader (Imgur-style) state
   const [uploadTitle, setUploadTitle] = useState('');
@@ -187,6 +201,9 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
         setBoards((prev) => prev.map((b) => (b.id === json.board!.id ? json.board! : b)));
         if (!photos.some((p) => p.id === photo.id)) {
           setPhotos((prev) => [photo, ...prev]);
+        }
+        if (activeBoardSlug && (json.board.slug === activeBoardSlug || json.board.id === activeBoardSlug)) {
+          boardCollab.broadcastState({ pinIds: json.board.pinIds, boardSlug: json.board.slug }, photo.id);
         }
         setPinSavedNotice(
           isId ? `Disimpan ke papan "${json.board.title}".` : `Saved to "${json.board.title}".`
@@ -332,6 +349,43 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
     [boards, activeBoardSlug]
   );
 
+  // Real-time collaboration for active VZ Photo board (isolated on `photo` surface / `vz_photo_session`)
+  const handleRemoteBoardState = useCallback(
+    (remote: Record<string, unknown>) => {
+      if (!activeBoardSlug) return;
+      if (Array.isArray(remote.pinIds)) {
+        const nextPinIds = remote.pinIds.filter((id): id is string => typeof id === 'string');
+        setBoards((prev) =>
+          prev.map((b) =>
+            b.slug === activeBoardSlug || b.id === activeBoardSlug ? { ...b, pinIds: nextPinIds } : b
+          )
+        );
+      }
+    },
+    [activeBoardSlug]
+  );
+
+  const boardCollab = useStudioCollab<Record<string, unknown>>({
+    roomSlug: activeBoardSlug || 'default-board',
+    studioKind: 'board',
+    displayName: authUser.name || authUser.email || (isId ? 'Kurator VZ' : 'VZ Curator'),
+    enabled: route.preset === 'photo-boards' && Boolean(activeBoardSlug),
+    onRemoteState: handleRemoteBoardState,
+  });
+
+  const handleBoardJumpToAnchor = useCallback(
+    (anchor: CollabCommentAnchor) => {
+      if (anchor.kind === 'board' && anchor.photoId) {
+        const target = photos.find((p) => p.id === anchor.photoId);
+        if (target) {
+          setFocusedBoardPhoto(target);
+          setActivePhoto(target);
+        }
+      }
+    },
+    [photos]
+  );
+
   const openPhotoLightbox = (item: PhotoItem) => {
     setActivePhoto(item);
     onNavigate(buildPhotoPath('detail', item.slug, isNativePhotoHost));
@@ -353,14 +407,27 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
     { id: 'photo-upload', label: t.photoNav.upload, path: buildPhotoPath('upload', null, isNativePhotoHost) },
   ];
 
-  const renderMasonryGrid = (items: PhotoItem[]) => (
+  const renderMasonryGrid = (items: PhotoItem[], boardMode = false) => (
     <div className="columns-1 sm:columns-2 lg:columns-3 xl:columns-4 gap-5 space-y-5">
       {items.map((item) => {
         const liked = likedIds.has(item.id);
+        const peerLock = boardMode ? boardCollab.isLockedByPeer(item.id) : undefined;
         return (
           <article
             key={item.id}
-            className="break-inside-avoid group rounded-2xl overflow-hidden border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C]"
+            onClick={() => {
+              if (boardMode) {
+                setFocusedBoardPhoto(item);
+                if (boardCollab.canEdit && !peerLock) {
+                  boardCollab.acquireLock(item.id, item.title);
+                }
+              }
+            }}
+            className={`break-inside-avoid group rounded-2xl overflow-hidden border bg-white dark:bg-[#13161C] transition-colors ${
+              peerLock
+                ? 'border-amber-400 dark:border-amber-500/70'
+                : 'border-slate-200 dark:border-[#232732]'
+            }`}
           >
             <div className="relative bg-slate-100 dark:bg-[#1A1F2A] overflow-hidden">
               <button
@@ -377,12 +444,37 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
                 />
               </button>
 
-              {/* Subtle Hover Quick-Save CTA */}
+              {peerLock && (
+                <div
+                  style={{ backgroundColor: peerLock.color }}
+                  className="absolute top-3 left-3 rounded-md px-2 py-1 text-[11px] font-semibold text-white shadow-sm inline-flex items-center gap-1"
+                >
+                  <Lock className="w-3 h-3" />
+                  <span>{peerLock.actorName}</span>
+                </div>
+              )}
+
+              {/* Subtle Hover Quick-Save / Comment CTA */}
               <div className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1.5">
+                {boardMode && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setFocusedBoardPhoto(item);
+                      setBoardCommentsDrawerOpen(true);
+                    }}
+                    className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-semibold shadow-md inline-flex items-center gap-1 cursor-pointer"
+                    title={isId ? 'Komentari pin ini' : 'Comment on this pin'}
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    const targetBoard = boards[0];
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const targetBoard = activeBoard || boards[0];
                     if (targetBoard) handleSavePinToBoard(item, targetBoard.id);
                   }}
                   className="h-8 px-3 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] text-white text-xs font-semibold shadow-md inline-flex items-center gap-1 cursor-pointer"
@@ -658,13 +750,23 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
               </div>
 
               {activeBoard ? (
-                <button
-                  type="button"
-                  onClick={() => onNavigate(buildPhotoPath('boards', null, isNativePhotoHost))}
-                  className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer"
-                >
-                  {isId ? '← Semua Papan' : '← All Boards'}
-                </button>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <CollabWorkspaceBar
+                    collab={boardCollab}
+                    kind="board"
+                    accent="photo"
+                    lang={lang}
+                    onOpenShareModal={() => setBoardShareModalOpen(true)}
+                    onOpenCommentsDrawer={() => setBoardCommentsDrawerOpen(true)}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(buildPhotoPath('boards', null, isNativePhotoHost))}
+                    className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-semibold text-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap"
+                  >
+                    {isId ? '← Semua Papan' : '← All Boards'}
+                  </button>
+                </div>
               ) : (
                 <form onSubmit={handleCreateBoard} className="flex items-center gap-2">
                   <input
@@ -692,18 +794,34 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
             )}
 
             {activeBoard ? (
-              (() => {
-                const boardPhotos = photos.filter((p) => activeBoard.pinIds.includes(p.id));
-                return boardPhotos.length > 0 ? (
-                  renderMasonryGrid(boardPhotos)
-                ) : (
-                  <p className="text-sm text-slate-500 py-10 text-center">
-                    {isId
-                      ? 'Papan ini masih kosong. Simpan foto dari Jelajah atau Cari Web.'
-                      : 'This board is empty. Save pins from Explore or Web Search.'}
-                  </p>
-                );
-              })()
+              boardCollab.connectionState === 'denied' && !boardCollab.access.allowed ? (
+                <CollabAccessGateOverlay collab={boardCollab} lang={lang} onOpenAuth={onOpenAuth} />
+              ) : (
+                <div
+                  className="relative"
+                  onPointerMove={(e) => {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const xPct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+                    const yPct = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+                    boardCollab.sendCursorMove(xPct, yPct, true, focusedBoardPhoto?.id || null);
+                  }}
+                  onPointerLeave={() => boardCollab.sendCursorMove(0, 0, false, null)}
+                >
+                  <CollabCursorsOverlay peers={boardCollab.remotePeers} />
+                  {(() => {
+                    const boardPhotos = photos.filter((p) => activeBoard.pinIds.includes(p.id));
+                    return boardPhotos.length > 0 ? (
+                      renderMasonryGrid(boardPhotos, true)
+                    ) : (
+                      <p className="text-sm text-slate-500 py-10 text-center">
+                        {isId
+                          ? 'Papan ini masih kosong. Simpan foto dari Jelajah atau Cari Web.'
+                          : 'This board is empty. Save pins from Explore or Web Search.'}
+                      </p>
+                    );
+                  })()}
+                </div>
+              )
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 {boards.map((board) => {
@@ -1168,6 +1286,39 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {/* Real-Time Board Collaboration Modals & Overlays (Active Board only) */}
+      {route.preset === 'photo-boards' && activeBoardSlug && (
+        <>
+          <CollabAccessGateOverlay collab={boardCollab} lang={lang} onOpenAuth={onOpenAuth} />
+          <CollabShareAccessModal
+            isOpen={boardShareModalOpen}
+            onClose={() => setBoardShareModalOpen(false)}
+            collab={boardCollab}
+            kind="board"
+            slug={activeBoardSlug}
+            lang={lang}
+            isNativePhotoHost={isNativePhotoHost}
+          />
+          <CollabCommentsDrawer
+            isOpen={boardCommentsDrawerOpen}
+            onClose={() => setBoardCommentsDrawerOpen(false)}
+            collab={boardCollab}
+            lang={lang}
+            defaultAnchor={{
+              kind: 'board',
+              photoId: focusedBoardPhoto?.id,
+              photoTitle: focusedBoardPhoto?.title,
+            }}
+            anchorLabel={
+              focusedBoardPhoto
+                ? `${isId ? 'Foto' : 'Photo'}: ${focusedBoardPhoto.title}`
+                : activeBoard?.title || (isId ? 'Papan Kurasi' : 'Board')
+            }
+            onJumpToAnchor={handleBoardJumpToAnchor}
+          />
+        </>
       )}
 
       {/* Quiet Standalone Footer */}

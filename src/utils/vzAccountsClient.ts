@@ -9,6 +9,8 @@
  * - Strict open-redirect guard (`sanitizeSsoReturnTo`) and millisecond-0 URL callback parameter scrubbing.
  */
 
+export type AuthSurfaceScope = 'studio' | 'photo';
+
 export interface VzAccountsConfig {
   issuer: string;
   domain: string;
@@ -17,6 +19,8 @@ export interface VzAccountsConfig {
   redirectUri: string;
   myAccountUrl: string;
   scope: string;
+  surface?: AuthSurfaceScope;
+  cookieName?: string;
 }
 
 export interface VzOidcUserProfile {
@@ -31,6 +35,7 @@ export interface VzOidcUserProfile {
   username?: string | null;
   given_name?: string | null;
   family_name?: string | null;
+  avatarUrl?: string | null;
 }
 
 export interface VzPkceTransaction {
@@ -39,20 +44,67 @@ export interface VzPkceTransaction {
   codeVerifier: string;
   redirectUri: string;
   returnTo: string;
+  surface?: AuthSurfaceScope;
   createdAt: number;
 }
 
 export const DEFAULT_VZ_ACCOUNTS_ISSUER = 'https://accounts.vz.gay';
 export const DEFAULT_VZ_ACCOUNTS_DOMAIN = 'accounts.vz.gay';
-export const DEFAULT_VZ_OIDC_CLIENT_ID = 'vzconvert';
+export const DEFAULT_VZ_OIDC_CLIENT_ID = 'vzstudio';
 export const DEFAULT_VZ_MYACCOUNT_URL = 'https://myaccount.vz.gay';
 export const VZ_MYACCOUNT_URL = DEFAULT_VZ_MYACCOUNT_URL;
-export const CANONICAL_CONVERT_ORIGIN = 'https://convert.vz.gay';
+export const CANONICAL_STUDIO_ORIGIN = 'https://studio.vz.gay';
+export const CANONICAL_PHOTO_ORIGIN = 'https://photo.vz.gay';
+export const CANONICAL_CONVERT_ORIGIN = CANONICAL_STUDIO_ORIGIN;
 export const VZ_AUTH_CALLBACK_PATH = '/auth/callback';
 
 const PKCE_TX_STORAGE_PREFIX = 'vz.oidc.pkce.tx.';
 const PKCE_TX_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const LEGACY_AUTH0_TX_PREFIX = 'a0.spajs.txs.';
+
+function getSurfacePkcePrefix(surface: AuthSurfaceScope): string {
+  return `vz.${surface}.oidc.pkce.tx.`;
+}
+
+export function resolveAuthSurfaceScope(input?: {
+  hostname?: string | null;
+  pathname?: string | null;
+  presetHint?: string | null;
+  explicitSurface?: AuthSurfaceScope;
+}): AuthSurfaceScope {
+  if (input?.explicitSurface === 'photo' || input?.explicitSurface === 'studio') {
+    return input.explicitSurface;
+  }
+  const preset = (input?.presetHint || '').trim().toLowerCase();
+  if (preset === 'photo') return 'photo';
+
+  const host = (
+    input?.hostname !== undefined
+      ? input.hostname || ''
+      : typeof window !== 'undefined'
+        ? window.location?.hostname || ''
+        : ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (host === 'photo.vz.gay' || host === 'photos.vz.gay') {
+    return 'photo';
+  }
+
+  const pathname =
+    input?.pathname !== undefined
+      ? input.pathname || '/'
+      : typeof window !== 'undefined'
+        ? window.location?.pathname || '/'
+        : '/';
+
+  if (pathname === '/photo' || pathname.startsWith('/photo/')) {
+    return 'photo';
+  }
+
+  return 'studio';
+}
 
 function normalizeIssuer(raw: string | undefined): string {
   const cleaned = (raw || DEFAULT_VZ_ACCOUNTS_ISSUER).trim().replace(/\/+$/, '');
@@ -61,7 +113,10 @@ function normalizeIssuer(raw: string | undefined): string {
   return `https://${cleaned}`;
 }
 
-export function resolveVzAccountsConfig(runtimeOrigin?: string): VzAccountsConfig {
+export function resolveVzAccountsConfig(
+  runtimeOrigin?: string,
+  explicitSurface?: AuthSurfaceScope
+): VzAccountsConfig {
   const metaEnv = (import.meta as unknown as { env?: Record<string, string | undefined> }).env || {};
   const issuer = normalizeIssuer(metaEnv.VITE_VZ_ACCOUNTS_ISSUER || metaEnv.VITE_AUTH0_DOMAIN);
   let domain = DEFAULT_VZ_ACCOUNTS_DOMAIN;
@@ -71,22 +126,39 @@ export function resolveVzAccountsConfig(runtimeOrigin?: string): VzAccountsConfi
     domain = DEFAULT_VZ_ACCOUNTS_DOMAIN;
   }
 
+  let parsedHost = '';
+  if (runtimeOrigin) {
+    try {
+      parsedHost = new URL(runtimeOrigin).hostname;
+    } catch {
+      parsedHost = '';
+    }
+  }
+  const surface = resolveAuthSurfaceScope({
+    hostname: parsedHost || undefined,
+    explicitSurface,
+  });
+
+  const canonicalOrigin = surface === 'photo' ? CANONICAL_PHOTO_ORIGIN : CANONICAL_STUDIO_ORIGIN;
+  const cookieName = surface === 'photo' ? 'vz_photo_session' : 'vz_studio_session';
   const clientId = (metaEnv.VITE_VZ_OIDC_CLIENT_ID || DEFAULT_VZ_OIDC_CLIENT_ID).trim() || DEFAULT_VZ_OIDC_CLIENT_ID;
   const origin = (
     runtimeOrigin ||
     (typeof window !== 'undefined' && window.location?.origin
       ? window.location.origin
-      : CANONICAL_CONVERT_ORIGIN)
+      : canonicalOrigin)
   ).replace(/\/+$/, '');
 
   return {
     issuer,
     domain,
     clientId,
-    canonicalOrigin: CANONICAL_CONVERT_ORIGIN,
+    canonicalOrigin,
     redirectUri: `${origin}${VZ_AUTH_CALLBACK_PATH}`,
     myAccountUrl: (metaEnv.VITE_VZ_MYACCOUNT_URL || DEFAULT_VZ_MYACCOUNT_URL).trim().replace(/\/+$/, ''),
     scope: 'openid profile email',
+    surface,
+    cookieName,
   };
 }
 
@@ -212,9 +284,19 @@ export function sanitizeSsoReturnTo(
 /**
  * Prunes stale OIDC PKCE transaction entries and any leftover legacy Auth0 transactions from browser storage.
  */
-export function pruneStaleOidcTransactions(): number {
+export function pruneStaleOidcTransactions(surface?: AuthSurfaceScope): number {
   if (typeof window === 'undefined') return 0;
   let removed = 0;
+
+  const targetPrefixes = surface
+    ? [getSurfacePkcePrefix(surface), PKCE_TX_STORAGE_PREFIX, LEGACY_AUTH0_TX_PREFIX, `_legacy_${LEGACY_AUTH0_TX_PREFIX}`]
+    : [
+        getSurfacePkcePrefix('studio'),
+        getSurfacePkcePrefix('photo'),
+        PKCE_TX_STORAGE_PREFIX,
+        LEGACY_AUTH0_TX_PREFIX,
+        `_legacy_${LEGACY_AUTH0_TX_PREFIX}`,
+      ];
 
   const cleanStorage = (storage: Storage | undefined) => {
     if (!storage) return;
@@ -222,12 +304,7 @@ export function pruneStaleOidcTransactions(): number {
       const keysToDelete: string[] = [];
       for (let i = 0; i < storage.length; i += 1) {
         const key = storage.key(i);
-        if (
-          key &&
-          (key.startsWith(PKCE_TX_STORAGE_PREFIX) ||
-            key.startsWith(LEGACY_AUTH0_TX_PREFIX) ||
-            key.startsWith(`_legacy_${LEGACY_AUTH0_TX_PREFIX}`))
-        ) {
+        if (key && targetPrefixes.some((p) => key.startsWith(p))) {
           keysToDelete.push(key);
         }
       }
@@ -267,36 +344,39 @@ export function pruneStaleOidcTransactions(): number {
   return removed;
 }
 
-function savePkceTransaction(tx: VzPkceTransaction): void {
+function savePkceTransaction(tx: VzPkceTransaction, surface: AuthSurfaceScope = 'studio'): void {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
-    window.sessionStorage.setItem(`${PKCE_TX_STORAGE_PREFIX}${tx.state}`, JSON.stringify(tx));
+    window.sessionStorage.setItem(`${getSurfacePkcePrefix(surface)}${tx.state}`, JSON.stringify({ ...tx, surface }));
   } catch {
     // Ignore restricted sessionStorage errors
   }
 }
 
-function consumePkceTransaction(state: string): VzPkceTransaction | null {
+function consumePkceTransaction(state: string, surface: AuthSurfaceScope = 'studio'): VzPkceTransaction | null {
   if (typeof window === 'undefined' || !window.sessionStorage) return null;
-  const key = `${PKCE_TX_STORAGE_PREFIX}${state}`;
-  try {
-    const raw = window.sessionStorage.getItem(key);
-    window.sessionStorage.removeItem(key);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as VzPkceTransaction;
-    if (
-      !parsed ||
-      parsed.state !== state ||
-      !parsed.codeVerifier ||
-      typeof parsed.createdAt !== 'number' ||
-      Date.now() - parsed.createdAt > PKCE_TX_TTL_MS
-    ) {
+  const candidateKeys = [`${getSurfacePkcePrefix(surface)}${state}`, `${PKCE_TX_STORAGE_PREFIX}${state}`];
+  for (const key of candidateKeys) {
+    try {
+      const raw = window.sessionStorage.getItem(key);
+      if (!raw) continue;
+      window.sessionStorage.removeItem(key);
+      const parsed = JSON.parse(raw) as VzPkceTransaction;
+      if (
+        !parsed ||
+        parsed.state !== state ||
+        !parsed.codeVerifier ||
+        typeof parsed.createdAt !== 'number' ||
+        Date.now() - parsed.createdAt > PKCE_TX_TTL_MS
+      ) {
+        return null;
+      }
+      return parsed;
+    } catch {
       return null;
     }
-    return parsed;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label = 'Operasi Akun VZ melampaui batas waktu'): Promise<T> {
@@ -349,8 +429,8 @@ export function hasOidcCallbackParams(search: string): {
 } {
   const query = search.startsWith('?') ? search.slice(1) : search;
   const params = new URLSearchParams(query);
-  const error = params.get('error');
-  const errorDesc = params.get('error_description');
+  const error = params.get('error') || params.get('auth_error');
+  const errorDesc = params.get('error_description') || params.get('auth_error_description');
   const code = params.get('code');
   const state = params.get('state');
   const hasError = Boolean(error);
@@ -370,7 +450,8 @@ export function hasOidcCallbackParams(search: string): {
 
 /**
  * Pure helper that strips OIDC OAuth callback parameters (`code`, `state`, `error`,
- * `error_description`, `session_state`) from a URL while preserving unrelated query params and hash.
+ * `error_description`, `auth_error`, `auth_error_description`, `session_state`) from a URL
+ * while preserving unrelated query params and hash.
  */
 export function stripOidcCallbackParamsFromUrl(
   pathname: string,
@@ -379,7 +460,15 @@ export function stripOidcCallbackParamsFromUrl(
 ): string {
   const query = search.startsWith('?') ? search.slice(1) : search;
   const params = new URLSearchParams(query);
-  for (const key of ['code', 'state', 'error', 'error_description', 'session_state']) {
+  for (const key of [
+    'code',
+    'state',
+    'error',
+    'error_description',
+    'auth_error',
+    'auth_error_description',
+    'session_state',
+  ]) {
     params.delete(key);
   }
   const remaining = params.toString();
@@ -399,6 +488,7 @@ export interface VzAccountsInitResult {
    */
   isCallbackError: boolean;
   cleanedUrl?: string | null;
+  surface?: AuthSurfaceScope;
 }
 
 export interface VzAccountsInitRuntimeDeps {
@@ -407,19 +497,32 @@ export interface VzAccountsInitRuntimeDeps {
   consumeTransaction?: (state: string) => VzPkceTransaction | null;
   fetchFn?: typeof fetch;
   config?: VzAccountsConfig;
+  surface?: AuthSurfaceScope;
 }
 
-let inMemorySession: {
+interface InMemoryVzSession {
   user: VzOidcUserProfile;
   accessToken: string;
   idToken: string | null;
-} | null = null;
-let inFlightInitPromise: Promise<VzAccountsInitResult> | null = null;
+}
+
+const inMemorySessions: Record<AuthSurfaceScope, InMemoryVzSession | null> = {
+  studio: null,
+  photo: null,
+};
+const inFlightInitPromises: Partial<Record<AuthSurfaceScope, Promise<VzAccountsInitResult>>> = {};
 let lastConsumedCallbackKey: string | null = null;
 
+export function getInMemoryAccessToken(surface?: AuthSurfaceScope): string | null {
+  const resolved = resolveAuthSurfaceScope({ explicitSurface: surface });
+  return inMemorySessions[resolved]?.accessToken || null;
+}
+
 export function resetVzAccountsInitForTest(): void {
-  inMemorySession = null;
-  inFlightInitPromise = null;
+  inMemorySessions.studio = null;
+  inMemorySessions.photo = null;
+  delete inFlightInitPromises.studio;
+  delete inFlightInitPromises.photo;
   lastConsumedCallbackKey = null;
 }
 
@@ -430,15 +533,78 @@ export function shouldAutoOpenAuthModal(
 }
 
 /**
- * Initializes Akun VZ OIDC PKCE client on mount:
- * 1. Synchronously scrubs `?code=&state=`, `?error=`, or orphan `?code=` on millisecond 0.
- * 2. Exchanges authorization code + PKCE `code_verifier` at `https://accounts.vz.gay/oauth/token`
- *    with a single-flight lock so React StrictMode never replays single-use codes.
- * 3. Validates `state` and `id_token` `nonce`, extracts dual-identity profile (`sub`, `legacyAuth0Sub`,
- *    `email`, `vz_mail`), and keeps tokens strictly in JS memory.
+ * Restores an authenticated session from the Worker's surface-isolated HttpOnly cookie
+ * (`vz_studio_session` on Studio vs `vz_photo_session` on Photo) verified via ES256 JWKS.
+ */
+export async function fetchServerAuthSession(
+  surface: AuthSurfaceScope,
+  fetchFn?: typeof fetch
+): Promise<{
+  isAuthenticated: boolean;
+  isAdmin: boolean;
+  user: VzOidcUserProfile | null;
+}> {
+  const impl = fetchFn || fetch;
+  try {
+    const resp = await withTimeout(
+      impl(`/api/auth/session?surface=${encodeURIComponent(surface)}`, {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      }),
+      6000,
+      'Pemeriksaan sesi Akun VZ melampaui batas waktu.'
+    );
+    if (!resp.ok) {
+      return { isAuthenticated: false, isAdmin: false, user: null };
+    }
+    const data = (await resp.json()) as {
+      isAuthenticated?: boolean;
+      isAdmin?: boolean;
+      sub?: string | null;
+      legacyAuth0Sub?: string | null;
+      email?: string | null;
+      emailVerified?: boolean;
+      vzMail?: string | null;
+      username?: string | null;
+      name?: string | null;
+      avatarUrl?: string | null;
+    };
+    if (!data.isAuthenticated || !data.sub) {
+      return { isAuthenticated: false, isAdmin: false, user: null };
+    }
+    return {
+      isAuthenticated: true,
+      isAdmin: Boolean(data.isAdmin),
+      user: {
+        sub: data.sub,
+        legacyAuth0Sub: data.legacyAuth0Sub || null,
+        email: data.email || null,
+        email_verified: data.emailVerified !== false,
+        vz_mail: data.vzMail || null,
+        vzMail: data.vzMail || null,
+        username: data.username || null,
+        preferred_username: data.username || null,
+        name: data.name || data.username || data.email || 'Pengguna Akun VZ',
+        avatarUrl: data.avatarUrl || null,
+      },
+    };
+  } catch {
+    return { isAuthenticated: false, isAdmin: false, user: null };
+  }
+}
+
+/**
+ * Initializes Akun VZ OIDC PKCE client on mount for the requested surface (`studio` or `photo`):
+ * 1. Synchronously scrubs `?code=&state=`, `?error=`, `?auth_error=`, or `/auth/callback` on millisecond 0.
+ * 2. Exchanges authorization code + PKCE `code_verifier` via same-origin Worker `/api/auth/exchange`
+ *    (which calls `env.VZACCOUNTS` Service Binding -> zero Error 1042!) or injected `fetchFn` in unit tests.
+ * 3. Restores existing authenticated session strictly from this surface's HttpOnly host-only cookie
+ *    (`vz_studio_session` vs `vz_photo_session`) via `GET /api/auth/session?surface=...` — never auto-logins across subdomains!
  */
 export async function initVzAccountsClient(
-  deps?: VzAccountsInitRuntimeDeps
+  deps?: VzAccountsInitRuntimeDeps,
+  explicitSurface?: AuthSurfaceScope
 ): Promise<VzAccountsInitResult> {
   if (!deps && typeof window === 'undefined') {
     return {
@@ -451,8 +617,14 @@ export async function initVzAccountsClient(
     };
   }
 
-  if (inFlightInitPromise && !deps) {
-    return inFlightInitPromise;
+  const surface: AuthSurfaceScope =
+    explicitSurface ||
+    deps?.surface ||
+    deps?.config?.surface ||
+    resolveAuthSurfaceScope();
+
+  if (inFlightInitPromises[surface] && !deps) {
+    return inFlightInitPromises[surface]!;
   }
 
   const run = async (): Promise<VzAccountsInitResult> => {
@@ -465,7 +637,7 @@ export async function initVzAccountsClient(
           origin: window.location.origin,
         };
 
-    const cfg = deps?.config || resolveVzAccountsConfig(loc.origin);
+    const cfg = deps?.config || resolveVzAccountsConfig(loc.origin, surface);
     const fetchImpl = deps?.fetchFn || fetch;
 
     const replaceUrl =
@@ -505,7 +677,7 @@ export async function initVzAccountsClient(
 
     try {
       if (cb.hasError) {
-        pruneStaleOidcTransactions();
+        pruneStaleOidcTransactions(surface);
         return {
           isAuthenticated: false,
           user: null,
@@ -514,33 +686,38 @@ export async function initVzAccountsClient(
           error: cb.errorDescription,
           isCallbackError: true,
           cleanedUrl: finalCleanedUrl,
+          surface,
         };
       }
 
       if (cb.hasOrphanCode) {
-        pruneStaleOidcTransactions();
+        pruneStaleOidcTransactions(surface);
+        const existing = inMemorySessions[surface];
         return {
-          isAuthenticated: Boolean(inMemorySession),
-          user: inMemorySession?.user || null,
-          accessToken: inMemorySession?.accessToken || null,
-          idToken: inMemorySession?.idToken || null,
+          isAuthenticated: Boolean(existing),
+          user: existing?.user || null,
+          accessToken: existing?.accessToken || null,
+          idToken: existing?.idToken || null,
           error: null,
           isCallbackError: false,
           cleanedUrl: finalCleanedUrl,
+          surface,
         };
       }
 
       if (cb.hasCodeAndState && cb.code && cb.state) {
-        const callbackKey = `${loc.pathname}${loc.search}`;
+        const callbackKey = `${surface}:${loc.pathname}${loc.search}`;
         if (lastConsumedCallbackKey === callbackKey) {
+          const existing = inMemorySessions[surface];
           return {
-            isAuthenticated: Boolean(inMemorySession),
-            user: inMemorySession?.user || null,
-            accessToken: inMemorySession?.accessToken || null,
-            idToken: inMemorySession?.idToken || null,
+            isAuthenticated: Boolean(existing),
+            user: existing?.user || null,
+            accessToken: existing?.accessToken || null,
+            idToken: existing?.idToken || null,
             error: null,
             isCallbackError: false,
             cleanedUrl: finalCleanedUrl,
+            surface,
           };
         }
 
@@ -549,16 +726,78 @@ export async function initVzAccountsClient(
 
         const tx = deps?.consumeTransaction
           ? deps.consumeTransaction(cb.state)
-          : consumePkceTransaction(cb.state);
+          : consumePkceTransaction(cb.state, surface);
 
         if (!tx) {
-          pruneStaleOidcTransactions();
+          pruneStaleOidcTransactions(surface);
           throw new Error('state_mismatch: Sesi masuk Akun VZ sudah kedaluwarsa atau dibuka di tab lain.');
         }
 
         const safeReturnTo = sanitizeSsoReturnTo(tx.returnTo, loc.origin);
         if (safeReturnTo && safeReturnTo !== finalCleanedUrl) {
           ensureUrlCleaned(safeReturnTo);
+        }
+
+        // In browser runtime (no unit-test mock fetchFn), exchange via same-origin Worker `/api/auth/exchange`
+        // so the Worker talks to `env.VZACCOUNTS` Service Binding (zero Error 1042) & sets the surface HttpOnly cookie!
+        if (!deps?.fetchFn && typeof window !== 'undefined') {
+          const exchangeResp = await withTimeout(
+            fetchImpl('/api/auth/exchange', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Requested-With': 'XMLHttpRequest',
+              },
+              body: JSON.stringify({
+                code: cb.code,
+                codeVerifier: tx.codeVerifier,
+                redirectUri: tx.redirectUri || cfg.redirectUri,
+                nonce: tx.nonce,
+                surface,
+              }),
+            }),
+            10_000,
+            'Pertukaran token Akun VZ melampaui batas waktu.'
+          );
+
+          if (!exchangeResp.ok) {
+            let detail = `Gagal memverifikasi sesi Akun VZ (HTTP ${exchangeResp.status})`;
+            try {
+              const errJson = (await exchangeResp.json()) as { error?: string; error_description?: string };
+              if (errJson.error_description || errJson.error) {
+                detail = errJson.error_description || errJson.error || detail;
+              }
+            } catch {
+              // Keep HTTP status fallback
+            }
+            throw new Error(detail);
+          }
+
+          const exchanged = (await exchangeResp.json()) as {
+            ok?: boolean;
+            user?: VzOidcUserProfile;
+          };
+          if (!exchanged.ok || !exchanged.user?.sub) {
+            throw new Error('Identitas pengguna tidak ditemukan pada respons verifikasi Akun VZ.');
+          }
+          inMemorySessions[surface] = {
+            user: exchanged.user,
+            accessToken: '',
+            idToken: null,
+          };
+          handlingExplicitCallback = false;
+          return {
+            isAuthenticated: true,
+            user: exchanged.user,
+            accessToken: null,
+            idToken: null,
+            error: null,
+            isCallbackError: false,
+            cleanedUrl: urlCleaned ? finalCleanedUrl : null,
+            surface,
+          };
         }
 
         const formBody = new URLSearchParams({
@@ -679,9 +918,8 @@ export async function initVzAccountsClient(
           username: preferredUsername,
         };
 
-        // Prefer id_token for stateless ES256 JWKS verification when access_token is minimal, or keep both
         const primaryBearer = accessToken || idToken!;
-        inMemorySession = {
+        inMemorySessions[surface] = {
           user,
           accessToken: primaryBearer,
           idToken,
@@ -696,19 +934,44 @@ export async function initVzAccountsClient(
           error: null,
           isCallbackError: false,
           cleanedUrl: urlCleaned ? finalCleanedUrl : null,
+          surface,
         };
       }
 
-      if (inMemorySession) {
+      const existing = inMemorySessions[surface];
+      if (existing) {
         return {
           isAuthenticated: true,
-          user: inMemorySession.user,
-          accessToken: inMemorySession.accessToken,
-          idToken: inMemorySession.idToken,
+          user: existing.user,
+          accessToken: existing.accessToken || null,
+          idToken: existing.idToken,
           error: null,
           isCallbackError: false,
           cleanedUrl: urlCleaned ? finalCleanedUrl : null,
+          surface,
         };
+      }
+
+      // Restore authenticated session strictly from this surface's HttpOnly cookie (`vz_studio_session` vs `vz_photo_session`)
+      if (!deps && typeof window !== 'undefined') {
+        const serverSession = await fetchServerAuthSession(surface, fetchImpl);
+        if (serverSession.isAuthenticated && serverSession.user) {
+          inMemorySessions[surface] = {
+            user: serverSession.user,
+            accessToken: '',
+            idToken: null,
+          };
+          return {
+            isAuthenticated: true,
+            user: serverSession.user,
+            accessToken: null,
+            idToken: null,
+            error: null,
+            isCallbackError: false,
+            cleanedUrl: urlCleaned ? finalCleanedUrl : null,
+            surface,
+          };
+        }
       }
 
       return {
@@ -719,6 +982,7 @@ export async function initVzAccountsClient(
         error: null,
         isCallbackError: false,
         cleanedUrl: urlCleaned ? finalCleanedUrl : null,
+        surface,
       };
     } catch (err) {
       ensureUrlCleaned();
@@ -734,6 +998,7 @@ export async function initVzAccountsClient(
         error: friendlyMsg,
         isCallbackError: handlingExplicitCallback,
         cleanedUrl: urlCleaned ? finalCleanedUrl : null,
+        surface,
       };
     } finally {
       ensureUrlCleaned();
@@ -744,36 +1009,74 @@ export async function initVzAccountsClient(
     return run();
   }
 
-  inFlightInitPromise = run().finally(() => {
-    inFlightInitPromise = null;
+  const p = run().finally(() => {
+    delete inFlightInitPromises[surface];
   });
-  return inFlightInitPromise;
+  inFlightInitPromises[surface] = p;
+  return p;
 }
 
 export async function loginWithVzAccountsRedirect(options?: {
   screenHint?: 'login' | 'signup';
   returnTo?: string;
+  surface?: AuthSurfaceScope;
 }): Promise<void> {
   if (typeof window === 'undefined') return;
-  pruneStaleOidcTransactions();
+  const surface = options?.surface || resolveAuthSurfaceScope();
+  pruneStaleOidcTransactions(surface);
 
-  const cfg = resolveVzAccountsConfig(window.location.origin);
-  const state = generateRandomBase64Url(24);
-  const nonce = generateRandomBase64Url(24);
-  const codeVerifier = generatePkceCodeVerifier();
   const safeReturnTo = sanitizeSsoReturnTo(
     options?.returnTo || `${window.location.pathname}${window.location.search}${window.location.hash}`,
     window.location.origin
   );
 
-  savePkceTransaction({
-    state,
-    nonce,
-    codeVerifier,
-    redirectUri: cfg.redirectUri,
-    returnTo: safeReturnTo,
-    createdAt: Date.now(),
-  });
+  // Primary production path: ask our own Cloudflare Worker / Express server to mint the PKCE S256
+  // transaction in KV + sealed HttpOnly PKCE cookie so `/auth/callback` runs 100% over Service Binding
+  // `env.VZACCOUNTS` (zero Cloudflare Error 1042, zero tokens in browser storage).
+  try {
+    const loginApiUrl = new URL('/api/auth/login-url', window.location.origin);
+    loginApiUrl.searchParams.set('surface', surface);
+    loginApiUrl.searchParams.set('return_to', safeReturnTo);
+    if (options?.screenHint) {
+      loginApiUrl.searchParams.set('screen_hint', options.screenHint);
+    }
+    const resp = await withTimeout(
+      fetch(loginApiUrl.toString(), {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      }),
+      6000,
+      'Gagal menyiapkan sesi masuk Akun VZ.'
+    );
+    if (resp.ok) {
+      const data = (await resp.json()) as { ok?: boolean; authorizeUrl?: string };
+      if (data.ok && data.authorizeUrl && data.authorizeUrl.startsWith('https://')) {
+        window.location.assign(data.authorizeUrl);
+        return;
+      }
+    }
+  } catch {
+    // Fall through to client-initiated PKCE with `/api/auth/exchange`
+  }
+
+  const cfg = resolveVzAccountsConfig(window.location.origin, surface);
+  const state = generateRandomBase64Url(24);
+  const nonce = generateRandomBase64Url(24);
+  const codeVerifier = generatePkceCodeVerifier();
+
+  savePkceTransaction(
+    {
+      state,
+      nonce,
+      codeVerifier,
+      redirectUri: cfg.redirectUri,
+      returnTo: safeReturnTo,
+      surface,
+      createdAt: Date.now(),
+    },
+    surface
+  );
 
   const authorizeUrl = await buildVzAuthorizeUrl({
     config: cfg,
@@ -786,21 +1089,53 @@ export async function loginWithVzAccountsRedirect(options?: {
   window.location.assign(authorizeUrl);
 }
 
-export async function logoutFromVzAccounts(): Promise<void> {
+/**
+ * Signs out ONLY the active surface (`studio` OR `photo`), clearing its isolated host-only cookie
+ * (`vz_studio_session` vs `vz_photo_session`) and revoking the token via Worker Service Binding.
+ * Does NOT force global logout across unrelated subdomains unless `globalLogout: true` is passed.
+ */
+export async function logoutFromVzAccounts(options?: {
+  surface?: AuthSurfaceScope;
+  globalLogout?: boolean;
+}): Promise<void> {
   if (typeof window === 'undefined') return;
-  inMemorySession = null;
-  pruneStaleOidcTransactions();
-  const cfg = resolveVzAccountsConfig(window.location.origin);
-  const logoutUrl = new URL(`${cfg.issuer}/oauth/logout`);
-  logoutUrl.searchParams.set('client_id', cfg.clientId);
-  logoutUrl.searchParams.set('post_logout_redirect_uri', window.location.origin);
-  window.location.assign(logoutUrl.toString());
+  const surface = options?.surface || resolveAuthSurfaceScope();
+  inMemorySessions[surface] = null;
+  pruneStaleOidcTransactions(surface);
+  clearVolatileAuthSessionStorage(surface);
+  broadcastAuthSyncEvent('logout', null, surface);
+
+  try {
+    await withTimeout(
+      fetch(`/api/auth/logout?surface=${encodeURIComponent(surface)}`, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ surface }),
+      }),
+      5000,
+      'Logout timeout'
+    );
+  } catch {
+    // Non-fatal: local state is already cleared
+  }
+
+  if (options?.globalLogout) {
+    const cfg = resolveVzAccountsConfig(window.location.origin, surface);
+    const logoutUrl = new URL(`${cfg.issuer}/oauth/logout`);
+    logoutUrl.searchParams.set('client_id', cfg.clientId);
+    logoutUrl.searchParams.set('post_logout_redirect_uri', window.location.origin);
+    window.location.assign(logoutUrl.toString());
+  }
 }
 
 /**
  * Computes a deterministic FNV-1a 32-bit integrity checksum for non-sensitive client preferences
  * stored in localStorage (`vz_theme`, `vz_lang`) so tampered storage values are rejected.
- * Note: Akun VZ Bearer tokens are NEVER stored in localStorage (kept strictly in React memory).
+ * Note: Akun VZ Bearer tokens are NEVER stored in localStorage (kept strictly in HttpOnly cookies / memory).
  */
 export function computeStorageChecksum(key: string, value: string): string {
   const payload = `vzconvert:v1:${key}:${value}`;
@@ -854,33 +1189,46 @@ export type AuthSyncEventKind = 'logout' | 'account_switch';
 export interface AuthSyncBroadcastMessage {
   type: AuthSyncEventKind;
   nextSub: string | null;
+  surface?: AuthSurfaceScope;
   at: number;
 }
 
-const AUTH_SYNC_CHANNEL_NAME = 'vzconvert_auth_sync_v1';
-const AUTH_SYNC_STORAGE_KEY = 'vz_auth_sync_signal';
-const LAST_ACTIVE_SUB_SESSION_KEY = 'vz_last_active_sub';
+function getAuthSyncChannelName(surface: AuthSurfaceScope): string {
+  return surface === 'photo' ? 'vzphoto_auth_sync_v1' : 'vzstudio_auth_sync_v1';
+}
+
+function getAuthSyncStorageKey(surface: AuthSurfaceScope): string {
+  return surface === 'photo' ? 'vz_photo_auth_sync_signal' : 'vz_studio_auth_sync_signal';
+}
+
+function getLastActiveSubKey(surface: AuthSurfaceScope): string {
+  return surface === 'photo' ? 'vz_photo_last_active_sub' : 'vz_studio_last_active_sub';
+}
 
 /**
- * Tracks the last authenticated `sub` in `sessionStorage` so switching accounts
- * in the same browser immediately detects a subject change and triggers a full wipe.
+ * Tracks the last authenticated `sub` per surface in `sessionStorage` so switching accounts
+ * on `studio.vz.gay` or `photo.vz.gay` stays strictly isolated per surface.
  */
-export function readLastActiveAccountSub(): string | null {
+export function readLastActiveAccountSub(surface: AuthSurfaceScope = 'studio'): string | null {
   if (typeof window === 'undefined' || !window.sessionStorage) return null;
   try {
-    return window.sessionStorage.getItem(LAST_ACTIVE_SUB_SESSION_KEY) || null;
+    return window.sessionStorage.getItem(getLastActiveSubKey(surface)) || null;
   } catch {
     return null;
   }
 }
 
-export function writeLastActiveAccountSub(sub: string | null): void {
+export function writeLastActiveAccountSub(
+  sub: string | null,
+  surface: AuthSurfaceScope = 'studio'
+): void {
   if (typeof window === 'undefined' || !window.sessionStorage) return;
+  const key = getLastActiveSubKey(surface);
   try {
     if (sub && sub.trim()) {
-      window.sessionStorage.setItem(LAST_ACTIVE_SUB_SESSION_KEY, sub.trim());
+      window.sessionStorage.setItem(key, sub.trim());
     } else {
-      window.sessionStorage.removeItem(LAST_ACTIVE_SUB_SESSION_KEY);
+      window.sessionStorage.removeItem(key);
     }
   } catch {
     // Ignore restricted sessionStorage errors
@@ -888,18 +1236,33 @@ export function writeLastActiveAccountSub(sub: string | null): void {
 }
 
 /**
- * Scrubs all volatile session data (PKCE transactions, active subject marker,
- * and temporary preview caches) while preserving non-sensitive theme/language prefs.
+ * Scrubs volatile session data for the target surface (or both if omitted)
+ * while preserving non-sensitive theme/language prefs and keeping other surfaces isolated.
  */
-export function clearVolatileAuthSessionStorage(): void {
-  pruneStaleOidcTransactions();
-  writeLastActiveAccountSub(null);
+export function clearVolatileAuthSessionStorage(surface?: AuthSurfaceScope): void {
+  pruneStaleOidcTransactions(surface);
+  if (surface) {
+    writeLastActiveAccountSub(null, surface);
+  } else {
+    writeLastActiveAccountSub(null, 'studio');
+    writeLastActiveAccountSub(null, 'photo');
+  }
   if (typeof window === 'undefined' || !window.sessionStorage) return;
   try {
     const keysToDelete: string[] = [];
+    const surfacePrefixDot = surface ? `vz.${surface}.` : null;
+    const surfacePrefixUnder = surface ? `vz_${surface}_` : null;
     for (let i = 0; i < window.sessionStorage.length; i += 1) {
       const k = window.sessionStorage.key(i);
-      if (k && (k.startsWith('vz_') || k.startsWith('vz.'))) {
+      if (!k) continue;
+      if (surface) {
+        if (
+          (surfacePrefixDot && k.startsWith(surfacePrefixDot)) ||
+          (surfacePrefixUnder && k.startsWith(surfacePrefixUnder))
+        ) {
+          keysToDelete.push(k);
+        }
+      } else if (k.startsWith('vz_') || k.startsWith('vz.')) {
         keysToDelete.push(k);
       }
     }
@@ -912,15 +1275,18 @@ export function clearVolatileAuthSessionStorage(): void {
 }
 
 /**
- * Broadcasts a logout or account-switch event across all open tabs on the same origin
- * so other open VZ Convert tabs immediately wipe history, queue, previews, and tokens.
+ * Broadcasts a logout or account-switch event strictly within the same surface (`studio` OR `photo`).
  */
-export function broadcastAuthSyncEvent(type: AuthSyncEventKind, nextSub: string | null = null): void {
+export function broadcastAuthSyncEvent(
+  type: AuthSyncEventKind,
+  nextSub: string | null = null,
+  surface: AuthSurfaceScope = 'studio'
+): void {
   if (typeof window === 'undefined') return;
-  const msg: AuthSyncBroadcastMessage = { type, nextSub, at: Date.now() };
+  const msg: AuthSyncBroadcastMessage = { type, nextSub, surface, at: Date.now() };
   try {
     if (typeof BroadcastChannel !== 'undefined') {
-      const ch = new BroadcastChannel(AUTH_SYNC_CHANNEL_NAME);
+      const ch = new BroadcastChannel(getAuthSyncChannelName(surface));
       ch.postMessage(msg);
       ch.close();
     }
@@ -928,30 +1294,35 @@ export function broadcastAuthSyncEvent(type: AuthSyncEventKind, nextSub: string 
     // Ignore unsupported BroadcastChannel contexts
   }
   try {
-    window.localStorage?.setItem(AUTH_SYNC_STORAGE_KEY, JSON.stringify(msg));
-    window.localStorage?.removeItem(AUTH_SYNC_STORAGE_KEY);
+    const storageKey = getAuthSyncStorageKey(surface);
+    window.localStorage?.setItem(storageKey, JSON.stringify(msg));
+    window.localStorage?.removeItem(storageKey);
   } catch {
     // Ignore restricted localStorage contexts
   }
 }
 
 /**
- * Subscribes to cross-tab logout & account-switch events. Returns an unsubscribe cleanup fn.
+ * Subscribes to cross-tab logout & account-switch events strictly for the active surface.
  */
 export function subscribeAuthSyncEvents(
-  onEvent: (msg: AuthSyncBroadcastMessage) => void
+  onEvent: (msg: AuthSyncBroadcastMessage) => void,
+  surface: AuthSurfaceScope = 'studio'
 ): () => void {
   if (typeof window === 'undefined') return () => {};
+  const channelName = getAuthSyncChannelName(surface);
+  const storageKey = getAuthSyncStorageKey(surface);
   let channel: BroadcastChannel | null = null;
   try {
     if (typeof BroadcastChannel !== 'undefined') {
-      channel = new BroadcastChannel(AUTH_SYNC_CHANNEL_NAME);
+      channel = new BroadcastChannel(channelName);
       channel.onmessage = (ev) => {
         const data = ev.data as Partial<AuthSyncBroadcastMessage> | null;
         if (data && (data.type === 'logout' || data.type === 'account_switch')) {
           onEvent({
             type: data.type,
             nextSub: typeof data.nextSub === 'string' ? data.nextSub : null,
+            surface,
             at: typeof data.at === 'number' ? data.at : Date.now(),
           });
         }
@@ -962,13 +1333,14 @@ export function subscribeAuthSyncEvents(
   }
 
   const handleStorage = (ev: StorageEvent) => {
-    if (ev.key !== AUTH_SYNC_STORAGE_KEY || !ev.newValue) return;
+    if (ev.key !== storageKey || !ev.newValue) return;
     try {
       const parsed = JSON.parse(ev.newValue) as Partial<AuthSyncBroadcastMessage>;
       if (parsed && (parsed.type === 'logout' || parsed.type === 'account_switch')) {
         onEvent({
           type: parsed.type,
           nextSub: typeof parsed.nextSub === 'string' ? parsed.nextSub : null,
+          surface,
           at: typeof parsed.at === 'number' ? parsed.at : Date.now(),
         });
       }

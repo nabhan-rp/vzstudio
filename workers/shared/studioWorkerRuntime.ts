@@ -1,11 +1,54 @@
 /**
  * Shared Cloudflare Worker Runtime for VZ Media Studio Monorepo (6 Workers)
- * - Injects deterministic UI Preset (`studio-hub` | `studio-multimedia` | `studio-design` | `studio-mixer` | `photo` | `media`)
+ * - Injects deterministic UI Preset (`studio-hub` | `multimedia` | `design` | `mixer` | `photo` | `media`)
+ * - Production Akun VZ OIDC PKCE (S256) + ES256 JWKS verification strictly over Service Bindings
+ *   (`VZACCOUNTS` & `VZDASHBOARD`) to eliminate Cloudflare same-zone Error 1042 completely
+ * - Strict host-only cookie & session isolation between `studio.vz.gay` (`vz_studio_session`)
+ *   and `photo.vz.gay` / `photos.vz.gay` (`vz_photo_session`) — ZERO cross-subdomain auto-login
+ * - Strictly read-only `GET /internal/v1/user-summary` for `myaccount.vz.gay` (`vzdashboard`)
  * - Hosts `StudioCollabRoomDO` Durable Object for live multi-user collaboration
  * - Serves headless `media.vz.gay/*` temp object preview & `video.vz.gay` PeerTube-serverless handoff API
- * - Serves `photo.vz.gay/*` D1 boards/pins, temp R2 image hosting & multi-source internet photo search API
  */
 import { buildVzVideoHandoffManifest } from '../../src/utils/studioEngines';
+import {
+  EnhancedStudioCollabRoomDO,
+  handleWorkerCollabRoutes,
+} from './studioCollabWorker';
+import {
+  assertReadOnlyUserSelectSql,
+  buildAuthSessionSetCookieHeader,
+  buildClearAuthSessionCookieHeader,
+  buildContentSecurityPolicyHeader,
+  buildDualIdentityCandidates,
+  buildStudioInternalUserSummaryPayload,
+  computeAuthCookieMaxAgeSeconds,
+  DEFAULT_VZ_ACCOUNTS_ISSUER,
+  evictSessionCacheByBearer,
+  fetchVzDashboardPublicProfile,
+  parseCookieHeader,
+  PKCE_COOKIE_TTL_SECONDS,
+  recordVzDashboardConnectedApp,
+  resolveEffectiveAuthHeader,
+  resolveSurfaceCookieName,
+  resolveSurfacePkceCookieName,
+  revokeVzAccountsAccessToken,
+  sealAuthSessionCookieValue,
+  sealPkceTransactionCookieValue,
+  timingSafeStringEqual,
+  unsealPkceTransactionCookieValue,
+  verifyMutationCsrfGuard,
+  verifyVzAccountsBearerToken,
+  type AuthSurfaceScope,
+  type VzServiceBindingFetcher,
+} from '../../src/utils/vzAuthVerify';
+import {
+  buildVzAuthorizeUrl,
+  DEFAULT_VZ_MYACCOUNT_URL,
+  DEFAULT_VZ_OIDC_CLIENT_ID,
+  generatePkceCodeVerifier,
+  generateRandomBase64Url,
+  sanitizeSsoReturnTo,
+} from '../../src/utils/vzAccountsClient';
 
 export interface StudioWorkerEnv {
   ASSETS?: { fetch(req: Request): Promise<Response> };
@@ -21,6 +64,7 @@ export interface StudioWorkerEnv {
   STUDIO_KV?: {
     get(key: string): Promise<string | null>;
     put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+    delete?(key: string): Promise<void>;
   };
   MEDIA_TEMP_R2?: {
     get(key: string): Promise<{ body: ReadableStream; httpMetadata?: { contentType?: string } } | null>;
@@ -31,8 +75,21 @@ export interface StudioWorkerEnv {
     idFromName(name: string): unknown;
     get(id: unknown): { fetch(req: Request): Promise<Response> };
   };
-  VZACCOUNTS?: { fetch(req: Request): Promise<Response> };
-  VZMEDIA?: { fetch(req: Request): Promise<Response> };
+  /** Cloudflare Service Binding to `vzaccounts` (accounts.vz.gay) — prevents Error 1042 */
+  VZACCOUNTS?: VzServiceBindingFetcher;
+  /** Cloudflare Service Binding to `vzdashboard` (myaccount.vz.gay) — prevents Error 1042 */
+  VZDASHBOARD?: VzServiceBindingFetcher;
+  /** Cloudflare Service Binding to `vzmedia` (media.vz.gay) */
+  VZMEDIA?: VzServiceBindingFetcher;
+  APP_URL?: string;
+  VZ_ACCOUNTS_ISSUER?: string;
+  VZ_OIDC_CLIENT_ID?: string;
+  VZ_MYACCOUNT_URL?: string;
+  AUTH_SURFACE?: string;
+  AUTH_COOKIE_NAME?: string;
+  ADMIN_EMAILS?: string;
+  SESSION_SECRET?: string;
+  INTERNAL_RPC_SECRET?: string;
   MEDIA_WORKER_URL?: string;
   MEDIA_WORKER_SECRET?: string;
   TEMP_RETENTION_SECONDS?: string;
@@ -41,82 +98,726 @@ export interface StudioWorkerEnv {
 
 export type WorkerPresetMode = 'studio-hub' | 'multimedia' | 'design' | 'mixer' | 'photo' | 'media';
 
+interface StoredEdgePkceTx {
+  state: string;
+  nonce: string;
+  codeVerifier: string;
+  redirectUri: string;
+  returnTo: string;
+  surface: AuthSurfaceScope;
+  createdAt: number;
+}
+
+const ALLOWED_PROD_REDIRECT_ORIGINS = new Set([
+  'https://studio.vz.gay',
+  'https://photo.vz.gay',
+  'https://photos.vz.gay',
+  'https://media.vz.gay',
+]);
+
+function resolveWorkerAuthSurface(
+  request: Request,
+  env: StudioWorkerEnv,
+  preset: WorkerPresetMode
+): AuthSurfaceScope {
+  if (preset === 'photo' || env.AUTH_SURFACE?.trim().toLowerCase() === 'photo') {
+    return 'photo';
+  }
+  const url = new URL(request.url);
+  const host = url.hostname.toLowerCase();
+  if (host === 'photo.vz.gay' || host === 'photos.vz.gay') {
+    return 'photo';
+  }
+  const explicit = url.searchParams.get('surface')?.trim().toLowerCase();
+  if (explicit === 'photo' && (host === 'localhost' || host === '127.0.0.1' || host.endsWith('.workers.dev'))) {
+    return 'photo';
+  }
+  return 'studio';
+}
+
+function getWorkerSessionSecret(env: StudioWorkerEnv): string | null {
+  const secret = (env.SESSION_SECRET || env.INTERNAL_RPC_SECRET || '').trim();
+  return secret.length >= 16 ? secret : null;
+}
+
+function getWorkerIssuer(env: StudioWorkerEnv): string {
+  return (env.VZ_ACCOUNTS_ISSUER || DEFAULT_VZ_ACCOUNTS_ISSUER).trim().replace(/\/+$/, '');
+}
+
+function getWorkerClientId(env: StudioWorkerEnv): string {
+  return (env.VZ_OIDC_CLIENT_ID || DEFAULT_VZ_OIDC_CLIENT_ID).trim() || DEFAULT_VZ_OIDC_CLIENT_ID;
+}
+
+function resolveAllowedRedirectUri(request: Request, requestedRedirectUri?: string | null): string | null {
+  const reqUrl = new URL(request.url);
+  const defaultOrigin = reqUrl.origin;
+  const candidate = (requestedRedirectUri || `${defaultOrigin}/auth/callback`).trim();
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.pathname !== '/auth/callback') return null;
+    if (ALLOWED_PROD_REDIRECT_ORIGINS.has(parsed.origin)) {
+      return parsed.toString();
+    }
+    if (parsed.origin === defaultOrigin && (parsed.hostname.endsWith('.workers.dev') || parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1')) {
+      return parsed.toString();
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function decodeJwtPayloadRaw(jwt: string): Record<string, unknown> | null {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length !== 3) return null;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const bin = atob(padded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return JSON.parse(new TextDecoder().decode(bytes)) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Durable Object providing WebSocket Hibernation real-time collaboration
- * for VZ Studio Design, Multimedia, and Mixer rooms (aligned with vzdesk & vzbuilder).
+ * Exchanges an OAuth 2.1 authorization code + PKCE `code_verifier` at `accounts.vz.gay/oauth/token`
+ * strictly prioritizing Cloudflare Service Binding `env.VZACCOUNTS` to eliminate Error 1042.
  */
-export class StudioCollabRoomDO {
-  private state: {
-    storage: {
-      get<T>(key: string): Promise<T | undefined>;
-      put(key: string, value: unknown): Promise<void>;
-    };
-    acceptWebSocket?(ws: WebSocket): void;
-    getWebSockets?(): WebSocket[];
+async function exchangeAuthCodeViaVzAccounts(params: {
+  env: StudioWorkerEnv;
+  code: string;
+  codeVerifier: string;
+  redirectUri: string;
+  expectedNonce?: string | null;
+}): Promise<{
+  ok: true;
+  accessToken: string | null;
+  idToken: string | null;
+  primaryToken: string;
+  viaBinding: boolean;
+} | {
+  ok: false;
+  status: number;
+  error: string;
+  viaBinding: boolean;
+}> {
+  const issuer = getWorkerIssuer(params.env);
+  const clientId = getWorkerClientId(params.env);
+  const formBody = new URLSearchParams({
+    grant_type: 'authorization_code',
+    code: params.code,
+    client_id: clientId,
+    redirect_uri: params.redirectUri,
+    code_verifier: params.codeVerifier,
+  }).toString();
+
+  const tokenReqInit: RequestInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json',
+    },
+    body: formBody,
   };
 
-  constructor(state: StudioCollabRoomDO['state']) {
-    this.state = state;
-  }
+  let tokenRes: Response;
+  let viaBinding = false;
 
-  async fetch(request: Request): Promise<Response> {
-    const url = new URL(request.url);
-    if (request.headers.get('Upgrade') === 'websocket') {
-      const WebSocketPairCtor = (globalThis as unknown as { WebSocketPair: new () => { 0: WebSocket; 1: WebSocket } })
-        .WebSocketPair;
-      const pair = new WebSocketPairCtor();
-      const client = pair[0];
-      const server = pair[1];
-      if (this.state.acceptWebSocket) {
-        this.state.acceptWebSocket(server);
-      } else {
-        (server as unknown as { accept(): void }).accept();
-      }
-
-      const existing = await this.state.storage.get<Record<string, unknown>>('room_snapshot');
-      server.send(
-        JSON.stringify({
-          type: 'studio:init',
-          payload: existing || null,
-          serverTime: new Date().toISOString(),
-        })
-      );
-      return new Response(null, { status: 101, webSocket: client } as ResponseInit);
-    }
-
-    if (request.method === 'POST' && url.pathname.endsWith('/snapshot')) {
-      const body = (await request.json().catch(() => null)) as Record<string, unknown> | null;
-      if (!body) return Response.json({ ok: false, error: 'Invalid JSON snapshot' }, { status: 400 });
-      await this.state.storage.put('room_snapshot', body);
-      return Response.json({ ok: true, savedAt: new Date().toISOString() });
-    }
-
-    const snapshot = await this.state.storage.get<Record<string, unknown>>('room_snapshot');
-    return Response.json({ ok: true, payload: snapshot || null });
-  }
-
-  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    const raw = typeof message === 'string' ? message : new TextDecoder().decode(message);
+  if (params.env.VZACCOUNTS) {
     try {
-      const parsed = JSON.parse(raw) as { type?: string; payload?: Record<string, unknown> };
-      if (parsed.type === 'studio:sync' && parsed.payload) {
-        await this.state.storage.put('room_snapshot', parsed.payload);
+      tokenRes = await params.env.VZACCOUNTS.fetch('https://vzaccounts.internal/oauth/token', tokenReqInit);
+      viaBinding = true;
+    } catch (bindingErr) {
+      console.error('[vzstudio-oidc] VZACCOUNTS binding fetch failed, retrying HTTPS:', String(bindingErr));
+      tokenRes = await fetch(`${issuer}/oauth/token`, tokenReqInit);
+      viaBinding = false;
+    }
+  } else {
+    tokenRes = await fetch(`${issuer}/oauth/token`, tokenReqInit);
+    viaBinding = false;
+  }
+
+  if (!tokenRes.ok) {
+    let errText = `Token endpoint HTTP ${tokenRes.status}`;
+    try {
+      const errJson = (await tokenRes.json()) as { error?: string; error_description?: string };
+      if (errJson.error_description || errJson.error) {
+        errText = errJson.error_description || errJson.error || errText;
       }
-      const sockets = this.state.getWebSockets ? this.state.getWebSockets() : [];
-      for (const peer of sockets) {
-        if (peer !== ws) {
-          try {
-            peer.send(raw);
-          } catch {
-            // Ignore closed peer socket
+    } catch {
+      // keep status fallback
+    }
+    console.error(
+      `[vzstudio-oidc] token exchange failed: status=${tokenRes.status} viaBinding=${viaBinding} detail=${errText.slice(0, 180)}`
+    );
+    return { ok: false, status: tokenRes.status >= 400 ? tokenRes.status : 502, error: errText, viaBinding };
+  }
+
+  const tokenData = (await tokenRes.json()) as {
+    access_token?: string;
+    id_token?: string;
+  };
+  const accessToken = tokenData.access_token || null;
+  const idToken = tokenData.id_token || null;
+  const primaryToken = accessToken || idToken;
+  if (!primaryToken) {
+    return { ok: false, status: 502, error: 'Respons token Akun VZ tidak lengkap.', viaBinding };
+  }
+
+  if (idToken && params.expectedNonce) {
+    const idClaims = decodeJwtPayloadRaw(idToken);
+    if (idClaims && typeof idClaims.nonce === 'string' && idClaims.nonce !== params.expectedNonce) {
+      return { ok: false, status: 400, error: 'nonce_mismatch: Token identitas tidak cocok.', viaBinding };
+    }
+  }
+
+  return { ok: true, accessToken, idToken, primaryToken, viaBinding };
+}
+
+/**
+ * Handles all production authentication & cross-worker internal RPC routes:
+ * - `GET /api/auth/login-url` (mints surface-scoped PKCE S256 transaction in KV + HttpOnly cookie)
+ * - `GET /auth/callback` (exchanges code via `env.VZACCOUNTS`, verifies ES256 JWKS, sets host-only surface cookie)
+ * - `POST /api/auth/exchange` (CSRF-guarded SPA fallback code exchange via `env.VZACCOUNTS` + ES256 JWKS)
+ * - `GET /api/auth/session` (reads ONLY the active surface cookie `vz_studio_session` vs `vz_photo_session`)
+ * - `POST /api/auth/logout` (CSRF-guarded isolated logout clearing ONLY the active surface cookie)
+ * - `GET /internal/v1/user-summary` (read-only parameterized summary for `vzdashboard` Service Binding)
+ */
+export async function handleWorkerAuthAndInternalRoutes(
+  request: Request,
+  env: StudioWorkerEnv,
+  preset: WorkerPresetMode
+): Promise<Response | null> {
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const isSecure = url.protocol === 'https:';
+  const surface = resolveWorkerAuthSurface(request, env, preset);
+  const cookieName = resolveSurfaceCookieName(surface, env.AUTH_COOKIE_NAME);
+  const pkceCookieName = resolveSurfacePkceCookieName(surface);
+  const issuer = getWorkerIssuer(env);
+  const clientId = getWorkerClientId(env);
+
+  // ── 1. Strictly Read-Only Internal RPC for `myaccount.vz.gay` (`vzdashboard`)
+  if (path === '/internal/v1/user-summary' && request.method === 'GET') {
+    const expectedSecret = (env.INTERNAL_RPC_SECRET || '').trim();
+    if (!expectedSecret) {
+      return Response.json({ ok: false, error: 'INTERNAL_RPC_NOT_CONFIGURED' }, { status: 503 });
+    }
+    const providedSecret = (request.headers.get('X-VZ-Internal-Secret') || '').trim();
+    if (!providedSecret || !(await timingSafeStringEqual(expectedSecret, providedSecret))) {
+      return Response.json({ ok: false, error: 'UNAUTHORIZED' }, { status: 401 });
+    }
+
+    const requestedService = (url.searchParams.get('serviceId') || '').trim().toLowerCase();
+    const targetSurface: AuthSurfaceScope =
+      requestedService === 'vzphotos' || requestedService === 'photo' || surface === 'photo'
+        ? 'photo'
+        : 'studio';
+
+    const identity = {
+      sub: request.headers.get('X-VZ-User-Sub'),
+      legacyAuth0Sub: request.headers.get('X-VZ-Legacy-Sub'),
+      primaryEmail: request.headers.get('X-VZ-User-Email'),
+      vzMail: request.headers.get('X-VZ-Mail') || request.headers.get('X-VZ-User-VzMail'),
+    };
+    const candidates = buildDualIdentityCandidates(identity);
+
+    let roomCount = 0;
+    let photoCount = 0;
+    let boardCount = 0;
+    let lastActivityAt: string | null = null;
+
+    if (env.STUDIO_DB && candidates.hasAny) {
+      const ownerKeys = Array.from(new Set([...candidates.subs, ...candidates.emails]));
+      if (ownerKeys.length > 0) {
+        const placeholders = ownerKeys.map(() => '?').join(', ');
+        if (targetSurface === 'photo') {
+          const photoSql = `SELECT COUNT(*) AS cnt, MAX(created_at) AS last_at FROM photo_items WHERE owner_sub IN (${placeholders})`;
+          const boardSql = `SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM photo_boards WHERE owner_sub IN (${placeholders})`;
+          if (assertReadOnlyUserSelectSql(photoSql).safe && assertReadOnlyUserSelectSql(boardSql).safe) {
+            try {
+              const pRow = await env.STUDIO_DB.prepare(photoSql).bind(...ownerKeys).first<{ cnt?: number; last_at?: string | null }>();
+              photoCount = Number(pRow?.cnt || 0);
+              lastActivityAt = pRow?.last_at ? String(pRow.last_at) : null;
+            } catch {
+              photoCount = 0;
+            }
+            try {
+              const bRow = await env.STUDIO_DB.prepare(boardSql).bind(...ownerKeys).first<{ cnt?: number; last_at?: string | null }>();
+              boardCount = Number(bRow?.cnt || 0);
+              if (bRow?.last_at && (!lastActivityAt || String(bRow.last_at) > lastActivityAt)) {
+                lastActivityAt = String(bRow.last_at);
+              }
+            } catch {
+              boardCount = 0;
+            }
+          }
+        } else {
+          const roomSql = `SELECT COUNT(*) AS cnt, MAX(updated_at) AS last_at FROM collab_rooms WHERE owner_sub IN (${placeholders})`;
+          if (assertReadOnlyUserSelectSql(roomSql).safe) {
+            try {
+              const rRow = await env.STUDIO_DB.prepare(roomSql).bind(...ownerKeys).first<{ cnt?: number; last_at?: string | null }>();
+              roomCount = Number(rRow?.cnt || 0);
+              lastActivityAt = rRow?.last_at ? String(rRow.last_at) : null;
+            } catch {
+              roomCount = 0;
+            }
           }
         }
       }
-    } catch {
-      // Ignore malformed frame
     }
+
+    return Response.json(
+      buildStudioInternalUserSummaryPayload({
+        surface: targetSurface,
+        roomCount,
+        photoCount,
+        boardCount,
+        lastActivityAt,
+      }),
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
   }
+
+  // ── 2. Mint Server-Side PKCE S256 Authorize URL (`GET /api/auth/login-url`)
+  if (path === '/api/auth/login-url' && request.method === 'GET') {
+    const redirectUri = resolveAllowedRedirectUri(request);
+    if (!redirectUri) {
+      return Response.json({ ok: false, error: 'Redirect URI origin tidak diizinkan.' }, { status: 400 });
+    }
+    const screenHint = url.searchParams.get('screen_hint') === 'signup' ? 'signup' : 'login';
+    const returnTo = sanitizeSsoReturnTo(url.searchParams.get('return_to') || '/', url.origin);
+    const state = generateRandomBase64Url(24);
+    const nonce = generateRandomBase64Url(24);
+    const codeVerifier = generatePkceCodeVerifier();
+
+    const tx: StoredEdgePkceTx = {
+      state,
+      nonce,
+      codeVerifier,
+      redirectUri,
+      returnTo,
+      surface,
+      createdAt: Date.now(),
+    };
+
+    if (env.STUDIO_KV) {
+      await env.STUDIO_KV.put(`vz_pkce:${surface}:${state}`, JSON.stringify(tx), {
+        expirationTtl: PKCE_COOKIE_TTL_SECONDS,
+      }).catch(() => {});
+    }
+
+    const headers = new Headers({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+    });
+
+    const sessionSecret = getWorkerSessionSecret(env);
+    if (sessionSecret) {
+      const sealedPkce = await sealPkceTransactionCookieValue(JSON.stringify(tx), sessionSecret, surface);
+      if (sealedPkce) {
+        headers.append(
+          'Set-Cookie',
+          buildAuthSessionSetCookieHeader(sealedPkce, {
+            isSecure,
+            hostname: url.hostname,
+            maxAgeSeconds: PKCE_COOKIE_TTL_SECONDS,
+            cookieName: pkceCookieName,
+          })
+        );
+      }
+    }
+
+    const authorizeUrl = await buildVzAuthorizeUrl({
+      config: {
+        issuer,
+        domain: new URL(issuer).host,
+        clientId,
+        canonicalOrigin: url.origin,
+        redirectUri,
+        myAccountUrl: (env.VZ_MYACCOUNT_URL || DEFAULT_VZ_MYACCOUNT_URL).trim(),
+        scope: 'openid profile email',
+        surface,
+        cookieName,
+      },
+      state,
+      nonce,
+      codeVerifier,
+      screenHint,
+    });
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        authorizeUrl,
+        surface,
+        clientId,
+      }),
+      { status: 200, headers }
+    );
+  }
+
+  // ── 3. Edge OIDC Callback (`GET /auth/callback`) — ZERO Error 1042 via `VZACCOUNTS`
+  if (path === '/auth/callback' && request.method === 'GET') {
+    const code = url.searchParams.get('code');
+    const state = url.searchParams.get('state');
+    const oauthErr = url.searchParams.get('error');
+    const oauthErrDesc = url.searchParams.get('error_description');
+
+    const redirectWithError = (errMsg: string) => {
+      const target = new URL('/', url.origin);
+      target.searchParams.set('auth_error', errMsg.slice(0, 180));
+      const h = new Headers({ Location: target.toString(), 'Cache-Control': 'no-store' });
+      h.append(
+        'Set-Cookie',
+        buildClearAuthSessionCookieHeader({ isSecure, hostname: url.hostname, cookieName: pkceCookieName })
+      );
+      return new Response(null, { status: 302, headers: h });
+    };
+
+    if (oauthErr) {
+      return redirectWithError(oauthErrDesc || oauthErr);
+    }
+
+    if (!code || !state) {
+      // No valid OIDC query params — let SPA or home handle cleanly
+      return Response.redirect(new URL('/', url.origin).toString(), 302);
+    }
+
+    const sessionSecret = getWorkerSessionSecret(env);
+    let tx: StoredEdgePkceTx | null = null;
+
+    if (env.STUDIO_KV) {
+      const rawKv = await env.STUDIO_KV.get(`vz_pkce:${surface}:${state}`).catch(() => null);
+      if (rawKv) {
+        try {
+          tx = JSON.parse(rawKv) as StoredEdgePkceTx;
+        } catch {
+          tx = null;
+        }
+        await env.STUDIO_KV.delete?.(`vz_pkce:${surface}:${state}`).catch(() => {});
+      }
+    }
+
+    if (!tx && sessionSecret) {
+      const cookies = parseCookieHeader(request.headers.get('Cookie'));
+      const rawPkceCookie = cookies[pkceCookieName];
+      if (rawPkceCookie) {
+        const decrypted = await unsealPkceTransactionCookieValue(rawPkceCookie, sessionSecret, surface);
+        if (decrypted) {
+          try {
+            const parsed = JSON.parse(decrypted) as StoredEdgePkceTx;
+            if (parsed.state === state && Date.now() - parsed.createdAt <= PKCE_COOKIE_TTL_SECONDS * 1000) {
+              tx = parsed;
+            }
+          } catch {
+            tx = null;
+          }
+        }
+      }
+    }
+
+    if (!tx || tx.state !== state || !tx.codeVerifier || tx.surface !== surface) {
+      return redirectWithError('Sesi callback Akun VZ sudah kedaluwarsa atau tidak cocok. Silakan coba masuk kembali.');
+    }
+
+    const exchanged = await exchangeAuthCodeViaVzAccounts({
+      env,
+      code,
+      codeVerifier: tx.codeVerifier,
+      redirectUri: tx.redirectUri,
+      expectedNonce: tx.nonce,
+    });
+
+    if (!exchanged.ok) {
+      return redirectWithError(`Verifikasi kode Akun VZ gagal: ${exchanged.error}`);
+    }
+
+    // Cryptographically verify ES256 JWT signature via `env.VZACCOUNTS` JWKS (STRICTLY NO MOCK IN PROD)
+    const verifiedUser = await verifyVzAccountsBearerToken(`Bearer ${exchanged.primaryToken}`, {
+      accountsIssuer: issuer,
+      expectedAudience: clientId,
+      vzAccountsBinding: env.VZACCOUNTS,
+      internalRpcSecret: env.INTERNAL_RPC_SECRET,
+      adminEmails: env.ADMIN_EMAILS,
+      allowLocalDevFallback: false,
+    });
+
+    if (!verifiedUser.isAuthenticated || !verifiedUser.sub) {
+      return redirectWithError('Verifikasi tanda tangan ES256 JWKS Akun VZ gagal.');
+    }
+
+    // Non-fatal: notify vzdashboard over Service Binding so myaccount.vz.gay sees this connected app
+    await recordVzDashboardConnectedApp({
+      ownerSub: verifiedUser.sub,
+      surface,
+      vzDashboardBinding: env.VZDASHBOARD,
+      internalRpcSecret: env.INTERNAL_RPC_SECRET,
+    }).catch(() => false);
+
+    if (!sessionSecret) {
+      return redirectWithError('SESSION_SECRET belum dikonfigurasi pada Worker ini.');
+    }
+
+    const maxAgeSeconds = computeAuthCookieMaxAgeSeconds(exchanged.primaryToken);
+    const sealedCookie = await sealAuthSessionCookieValue(exchanged.primaryToken, sessionSecret, cookieName);
+    if (!sealedCookie || maxAgeSeconds <= 0) {
+      return redirectWithError('Gagal menyegel cookie sesi Akun VZ.');
+    }
+
+    const safeReturn = sanitizeSsoReturnTo(tx.returnTo, url.origin);
+    const redirectHeaders = new Headers({
+      Location: new URL(safeReturn, url.origin).toString(),
+      'Cache-Control': 'private, no-store',
+    });
+    // Host-only cookie (`vz_studio_session` on studio.vz.gay OR `vz_photo_session` on photo.vz.gay) — ZERO Domain=.vz.gay!
+    redirectHeaders.append(
+      'Set-Cookie',
+      buildAuthSessionSetCookieHeader(sealedCookie, {
+        isSecure,
+        hostname: url.hostname,
+        maxAgeSeconds,
+        cookieName,
+      })
+    );
+    redirectHeaders.append(
+      'Set-Cookie',
+      buildClearAuthSessionCookieHeader({ isSecure, hostname: url.hostname, cookieName: pkceCookieName })
+    );
+
+    return new Response(null, { status: 302, headers: redirectHeaders });
+  }
+
+  // ── 4. SPA Fallback Code Exchange (`POST /api/auth/exchange`) via `VZACCOUNTS`
+  if (path === '/api/auth/exchange' && request.method === 'POST') {
+    const csrf = verifyMutationCsrfGuard({
+      method: request.method,
+      originHeader: request.headers.get('Origin'),
+      requestedWithHeader: request.headers.get('X-Requested-With'),
+      hostHeader: request.headers.get('Host'),
+      allowLocalDev: false,
+    });
+    if (!csrf.allowed) {
+      return Response.json({ ok: false, error: csrf.reason || 'CSRF check failed' }, { status: 403 });
+    }
+
+    const sessionSecret = getWorkerSessionSecret(env);
+    if (!sessionSecret) {
+      return Response.json({ ok: false, error: 'SESSION_SECRET belum dikonfigurasi pada Worker.' }, { status: 503 });
+    }
+
+    const body = (await request.json().catch(() => null)) as {
+      code?: string;
+      codeVerifier?: string;
+      redirectUri?: string;
+      nonce?: string;
+    } | null;
+
+    const validRedirect = resolveAllowedRedirectUri(request, body?.redirectUri);
+    if (!body?.code || !body?.codeVerifier || !validRedirect) {
+      return Response.json({ ok: false, error: 'Parameter PKCE tidak lengkap atau redirectUri tidak valid.' }, { status: 400 });
+    }
+
+    const exchanged = await exchangeAuthCodeViaVzAccounts({
+      env,
+      code: body.code,
+      codeVerifier: body.codeVerifier,
+      redirectUri: validRedirect,
+      expectedNonce: body.nonce || null,
+    });
+    if (!exchanged.ok) {
+      return Response.json({ ok: false, error: exchanged.error }, { status: exchanged.status });
+    }
+
+    const verifiedUser = await verifyVzAccountsBearerToken(`Bearer ${exchanged.primaryToken}`, {
+      accountsIssuer: issuer,
+      expectedAudience: clientId,
+      vzAccountsBinding: env.VZACCOUNTS,
+      internalRpcSecret: env.INTERNAL_RPC_SECRET,
+      adminEmails: env.ADMIN_EMAILS,
+      allowLocalDevFallback: false,
+    });
+    if (!verifiedUser.isAuthenticated || !verifiedUser.sub) {
+      return Response.json({ ok: false, error: 'Verifikasi ES256 JWKS gagal.' }, { status: 401 });
+    }
+
+    const [dashboardProfile] = await Promise.all([
+      fetchVzDashboardPublicProfile({
+        ownerSub: verifiedUser.sub,
+        vzDashboardBinding: env.VZDASHBOARD,
+        internalRpcSecret: env.INTERNAL_RPC_SECRET,
+      }),
+      recordVzDashboardConnectedApp({
+        ownerSub: verifiedUser.sub,
+        surface,
+        vzDashboardBinding: env.VZDASHBOARD,
+        internalRpcSecret: env.INTERNAL_RPC_SECRET,
+      }),
+    ]);
+
+    const maxAgeSeconds = computeAuthCookieMaxAgeSeconds(exchanged.primaryToken);
+    const sealedCookie = await sealAuthSessionCookieValue(exchanged.primaryToken, sessionSecret, cookieName);
+    if (!sealedCookie || maxAgeSeconds <= 0) {
+      return Response.json({ ok: false, error: 'Gagal menyimpan sesi terenkripsi.' }, { status: 500 });
+    }
+
+    const headers = new Headers({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+    });
+    headers.append(
+      'Set-Cookie',
+      buildAuthSessionSetCookieHeader(sealedCookie, {
+        isSecure,
+        hostname: url.hostname,
+        maxAgeSeconds,
+        cookieName,
+      })
+    );
+
+    return new Response(
+      JSON.stringify({
+        ok: true,
+        surface,
+        cookieName,
+        viaServiceBinding: exchanged.viaBinding,
+        user: {
+          sub: verifiedUser.sub,
+          legacyAuth0Sub: verifiedUser.legacyAuth0Sub || null,
+          email: verifiedUser.email,
+          email_verified: verifiedUser.emailVerified !== false,
+          vzMail: verifiedUser.vzMail || null,
+          username: verifiedUser.username || null,
+          name: dashboardProfile?.displayName || verifiedUser.name,
+          avatarUrl: dashboardProfile?.avatarUrl || null,
+        },
+      }),
+      { status: 200, headers }
+    );
+  }
+
+  // ── 5. Session Introspection (`GET /api/auth/session`) — Isolated per Surface Cookie
+  if (path === '/api/auth/session' && request.method === 'GET') {
+    const sessionSecret = getWorkerSessionSecret(env);
+    const resolvedAuth = sessionSecret
+      ? await resolveEffectiveAuthHeader(
+          request.headers.get('Authorization'),
+          request.headers.get('Cookie'),
+          sessionSecret,
+          cookieName
+        )
+      : { authHeader: request.headers.get('Authorization'), source: 'header' as const };
+
+    const user = await verifyVzAccountsBearerToken(resolvedAuth.authHeader, {
+      accountsIssuer: issuer,
+      expectedAudience: clientId,
+      vzAccountsBinding: env.VZACCOUNTS,
+      internalRpcSecret: env.INTERNAL_RPC_SECRET,
+      adminEmails: env.ADMIN_EMAILS,
+      allowLocalDevFallback: false,
+    });
+
+    const headers = new Headers({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+    });
+
+    let avatarUrl: string | null = null;
+    let displayName = user.name;
+
+    if (user.isAuthenticated && user.sub) {
+      const profile = await fetchVzDashboardPublicProfile({
+        ownerSub: user.sub,
+        vzDashboardBinding: env.VZDASHBOARD,
+        internalRpcSecret: env.INTERNAL_RPC_SECRET,
+      });
+      if (profile?.avatarUrl) avatarUrl = profile.avatarUrl;
+      if (profile?.displayName) displayName = profile.displayName;
+    } else if (resolvedAuth.source === 'cookie') {
+      headers.append(
+        'Set-Cookie',
+        buildClearAuthSessionCookieHeader({ isSecure, hostname: url.hostname, cookieName })
+      );
+    }
+
+    return new Response(
+      JSON.stringify({
+        ...user,
+        name: displayName,
+        avatarUrl,
+        surface,
+        cookieName,
+        accountsIssuer: issuer,
+        oidcClientId: clientId,
+        viaServiceBinding: Boolean(env.VZACCOUNTS),
+      }),
+      { status: 200, headers }
+    );
+  }
+
+  // ── 6. Surface-Isolated Sign Out (`POST /api/auth/logout`)
+  if (path === '/api/auth/logout' && request.method === 'POST') {
+    const csrf = verifyMutationCsrfGuard({
+      method: request.method,
+      originHeader: request.headers.get('Origin'),
+      requestedWithHeader: request.headers.get('X-Requested-With'),
+      hostHeader: request.headers.get('Host'),
+      allowLocalDev: false,
+    });
+    if (!csrf.allowed) {
+      return Response.json({ ok: false, error: csrf.reason || 'CSRF check failed' }, { status: 403 });
+    }
+
+    const sessionSecret = getWorkerSessionSecret(env);
+    const resolvedAuth = sessionSecret
+      ? await resolveEffectiveAuthHeader(
+          request.headers.get('Authorization'),
+          request.headers.get('Cookie'),
+          sessionSecret,
+          cookieName
+        )
+      : { authHeader: request.headers.get('Authorization'), source: 'header' as const };
+
+    const [evicted, revoked] = await Promise.all([
+      evictSessionCacheByBearer(resolvedAuth.authHeader),
+      revokeVzAccountsAccessToken(resolvedAuth.authHeader, {
+        accountsIssuer: issuer,
+        vzAccountsBinding: env.VZACCOUNTS,
+      }),
+    ]);
+
+    const headers = new Headers({
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'private, no-store',
+    });
+    // Clears ONLY the active surface cookie (`vz_studio_session` OR `vz_photo_session`)
+    headers.append(
+      'Set-Cookie',
+      buildClearAuthSessionCookieHeader({ isSecure, hostname: url.hostname, cookieName })
+    );
+    headers.append(
+      'Set-Cookie',
+      buildClearAuthSessionCookieHeader({ isSecure, hostname: url.hostname, cookieName: pkceCookieName })
+    );
+
+    return new Response(JSON.stringify({ ok: true, surface, cookieName, evicted, revoked }), {
+      status: 200,
+      headers,
+    });
+  }
+
+  return null;
 }
+
+/**
+ * Durable Object providing WebSocket Hibernation real-time collaboration
+ * for VZ Studio (Design, Multimedia, Mixer) and VZ Photo Boards
+ * with ticket-verified roles, live cursors, soft object locks, playback sync, & comments.
+ */
+export class StudioCollabRoomDO extends EnhancedStudioCollabRoomDO {}
 
 function isSafeToken(token: string): boolean {
   return /^[a-zA-Z0-9_-]{6,64}$/.test(token);
@@ -133,6 +834,11 @@ export async function handleHeadlessMediaRequest(
   const url = new URL(request.url);
   const path = url.pathname.replace(/\/+$/, '') || '/';
 
+  if (path === '/internal/v1/user-summary') {
+    const authRes = await handleWorkerAuthAndInternalRoutes(request, env, 'media');
+    if (authRes) return authRes;
+  }
+
   if (path === '/' || path === '/health') {
     return Response.json(
       {
@@ -140,6 +846,10 @@ export async function handleHeadlessMediaRequest(
         domain: 'media.vz.gay',
         ui: false,
         note: 'Headless temporary media preview & handoff gateway (distinct from cdn.vz.gay).',
+        bindings: {
+          vzAccounts: Boolean(env.VZACCOUNTS),
+          vzDashboard: Boolean(env.VZDASHBOARD),
+        },
         endpoints: [
           'GET /p/:token',
           'GET /o/:token',
@@ -251,7 +961,9 @@ export async function handleHeadlessMediaRequest(
 
 /**
  * Shared SPA + API request handler for the 5 UI-bearing Cloudflare Workers.
- * Injects `<meta name="vz-ui-preset" content="...">` so each worker renders its dedicated preset immediately.
+ * - Handles OIDC PKCE (`S256`) + ES256 JWKS auth over `VZACCOUNTS` & `VZDASHBOARD` Service Bindings
+ * - Enforces separate host-only cookies (`vz_studio_session` vs `vz_photo_session`) with zero auto-login
+ * - Injects `<meta name="vz-ui-preset" content="...">` so each worker renders its dedicated preset immediately.
  */
 export async function handleStudioWorkerFetch(
   request: Request,
@@ -262,14 +974,19 @@ export async function handleStudioWorkerFetch(
     return handleHeadlessMediaRequest(request, env);
   }
 
-  const url = new URL(request.url);
-
-  // Collaborative Durable Object WebSocket upgrade
-  if (url.pathname === '/ws/collab' && env.STUDIO_COLLAB_DO) {
-    const room = (url.searchParams.get('room') || 'default').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64) || 'default';
-    const stub = env.STUDIO_COLLAB_DO.get(env.STUDIO_COLLAB_DO.idFromName(room));
-    return stub.fetch(request);
+  // Handle OIDC PKCE login/callback/session/logout & internal user-summary RPC first
+  const authOrInternalResp = await handleWorkerAuthAndInternalRoutes(request, env, preset);
+  if (authOrInternalResp) {
+    return authOrInternalResp;
   }
+
+  // Real-time collaboration RBAC REST APIs & ticket-authenticated Durable Object WebSocket upgrade
+  const collabResp = await handleWorkerCollabRoutes(request, env);
+  if (collabResp) {
+    return collabResp;
+  }
+
+  const url = new URL(request.url);
 
   // Forward headless media/video APIs via Service Binding to `vzmedia`
   if (
@@ -291,6 +1008,8 @@ export async function handleStudioWorkerFetch(
       );
       const headers = new Headers(assetRes.headers);
       headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
+      headers.set('Content-Security-Policy', buildContentSecurityPolicyHeader(false));
+      headers.set('X-Content-Type-Options', 'nosniff');
       return new Response(injected, { status: assetRes.status, headers });
     }
     return assetRes;
@@ -329,4 +1048,3 @@ export class MediaFfmpegContainer extends StudioContainerBase {
 export class AssetRawArchiveContainer extends StudioContainerBase {
   readonly defaultPort = 8082;
 }
-

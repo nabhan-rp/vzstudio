@@ -115,12 +115,14 @@ Pada setiap worker di **Workers & Pages → *(pilih Worker)* → Settings → Va
 
 | Secret | Worker yang Membutuhkan | Fungsi |
 | :--- | :--- | :--- |
-| `SESSION_SECRET` | `vzstudio`, `vzstudio-multimedia`, `vzstudio-design`, `vzstudio-mixer`, `vzphotos` | Enkripsi cookie sesi HttpOnly |
-| `INTERNAL_RPC_SECRET` | `vzstudio`, `vzmedia`, `vzphotos` | Autentikasi RPC internal lintas worker (`accounts.vz.gay` / `video.vz.gay`) |
+| `SESSION_SECRET` | `vzstudio`, `vzstudio-multimedia`, `vzstudio-design`, `vzstudio-mixer`, `vzphotos` | Enkripsi AES-256-GCM cookie sesi HttpOnly terpisah (`vz_studio_session` untuk `studio.vz.gay`, `vz_photo_session` untuk `photo.vz.gay` — tanpa `Domain=.vz.gay`, anti auto-login) |
+| `INTERNAL_RPC_SECRET` | `vzstudio`, `vzstudio-multimedia`, `vzstudio-design`, `vzstudio-mixer`, `vzmedia`, `vzphotos` | Autentikasi RPC internal Service Binding `VZACCOUNTS` (`accounts.vz.gay`) & `VZDASHBOARD` (`myaccount.vz.gay`) — wajib sama dengan `vzaccounts`/`vzdashboard` |
 | `CALLBACK_HMAC_SECRET` | `vzstudio`, `vzmedia` | Verifikasi tanda tangan HMAC callback unggahan R2 sementara |
 | `MEDIA_WORKER_URL` *(opsional)* | `vzstudio-multimedia` | Endpoint Azure Container Apps FFmpeg overflow *(lihat [`docs/azure-hybrid-deployment.md`](./azure-hybrid-deployment.md))* |
 | `AZURE_ASSET_WORKER_URL` *(opsional)* | `vzstudio-design` | Endpoint Azure Container Apps ImageMagick/RAW overflow |
 | `MEDIA_WORKER_SECRET` *(opsional)* | `vzstudio-multimedia`, `vzstudio-design` | Secret autentikasi ke container Azure overflow |
+
+> **Anti Error 1042 (`*.vz.gay`)**: Pastikan worker **`vzaccounts`** dan **`vzdashboard`** sudah aktif di akun Cloudflare yang sama sebelum men-deploy 6 worker ini, karena seluruh 7 berkas `wrangler.toml` langsung mengikat Service Binding `VZACCOUNTS` → `vzaccounts` dan `VZDASHBOARD` → `vzdashboard` bersama flag `global_fetch_strictly_public`.
 
 ---
 

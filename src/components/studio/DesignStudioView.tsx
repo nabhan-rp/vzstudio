@@ -2,7 +2,6 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
-  Check,
   Circle,
   Cloud,
   Copy,
@@ -21,7 +20,6 @@ import {
   Trash2,
   Type,
   Unlock,
-  Users,
 } from 'lucide-react';
 import { PDFDocument } from 'pdf-lib';
 import { createStarterDesignDocument, STUDIO_MEDIA_ASSETS } from '../../data/studioCatalog';
@@ -44,6 +42,14 @@ import {
   serializeDesignDocumentToSvg,
 } from '../../utils/studioEngines';
 import { useStudioCollab } from '../../utils/useStudioCollab';
+import {
+  CollabAccessGateOverlay,
+  CollabCursorsOverlay,
+  CollabWorkspaceBar,
+} from '../collab/CollabWorkspaceBar';
+import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
+import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import type { CollabCommentAnchor } from '../../utils/collabAccessPolicy';
 
 interface DesignStudioViewProps {
   projectSlug: string;
@@ -52,6 +58,7 @@ interface DesignStudioViewProps {
   byosProfiles: ConnectedByosProfile[];
   onOpenByos: () => void;
   onNavigate: (path: string) => void;
+  onOpenAuth?: () => void;
 }
 
 export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
@@ -61,6 +68,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   byosProfiles,
   onOpenByos,
   onNavigate,
+  onOpenAuth,
 }) => {
   const isId = lang === 'id';
   const [doc, setDoc] = useState<DesignDocumentState>(() =>
@@ -74,9 +82,15 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [publishedPhotoUrl, setPublishedPhotoUrl] = useState<string | null>(null);
   const [publishing, setPublishing] = useState(false);
-  const [copiedRoom, setCopiedRoom] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
+  const [lastCanvasAnchorPct, setLastCanvasAnchorPct] = useState<{ xPct: number; yPct: number }>({
+    xPct: 50,
+    yPct: 50,
+  });
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const stageWrapperRef = useRef<HTMLDivElement | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
   const dragStateRef = useRef<{
     mode: 'move' | 'draw';
@@ -105,7 +119,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     }
   }, []);
 
-  const { connected, participants, broadcastState } = useStudioCollab<Record<string, unknown>>({
+  const collab = useStudioCollab<Record<string, unknown>>({
     roomSlug: projectSlug,
     studioKind: 'design',
     displayName,
@@ -113,19 +127,55 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   });
 
   const commitDoc = useCallback(
-    (updater: (prev: DesignDocumentState) => DesignDocumentState) => {
+    (updater: (prev: DesignDocumentState) => DesignDocumentState, targetLayerId?: string | null) => {
+      if (!collab.canEdit) {
+        setStatusMessage(
+          isId
+            ? 'Mode lihat/komentar saja — Anda tidak memiliki izin menyunting kanvas ini.'
+            : 'Read/comment only — you do not have permission to edit this canvas.'
+        );
+        return;
+      }
+      if (targetLayerId) {
+        const peerLock = collab.isLockedByPeer(targetLayerId);
+        if (peerLock) {
+          setStatusMessage(
+            isId
+              ? `Lapisan sedang disunting oleh ${peerLock.actorName}.`
+              : `Layer is currently being edited by ${peerLock.actorName}.`
+          );
+          return;
+        }
+      }
       setDoc((prev) => {
         const next = { ...updater(prev), updatedAt: new Date().toISOString() };
-        broadcastState(next as unknown as Record<string, unknown>);
+        collab.broadcastState(next as unknown as Record<string, unknown>, targetLayerId || undefined);
         return next;
       });
     },
-    [broadcastState]
+    [collab, isId]
   );
 
   const selectedLayer = useMemo(
     () => doc.layers.find((l) => l.id === selectedLayerId) || null,
     [doc.layers, selectedLayerId]
+  );
+
+  const selectLayerWithSoftLock = useCallback(
+    (layer: DesignLayer | null) => {
+      if (selectedLayerId && (!layer || layer.id !== selectedLayerId)) {
+        collab.releaseLock(selectedLayerId);
+      }
+      if (!layer) {
+        setSelectedLayerId(null);
+        return;
+      }
+      setSelectedLayerId(layer.id);
+      if (collab.canEdit && !collab.isLockedByPeer(layer.id)) {
+        collab.acquireLock(layer.id, layer.name);
+      }
+    },
+    [collab, selectedLayerId]
   );
 
   // Render full layered canvas whenever document or selection changes
@@ -257,7 +307,17 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pt = toCanvasCoords(e);
+    const xPct = Math.max(0, Math.min(100, (pt.x / Math.max(1, doc.width)) * 100));
+    const yPct = Math.max(0, Math.min(100, (pt.y / Math.max(1, doc.height)) * 100));
+    setLastCanvasAnchorPct({ xPct, yPct });
+
     if (activeTool === 'brush') {
+      if (!collab.canEdit) {
+        setStatusMessage(
+          isId ? 'Peran Anda tidak memiliki izin menggambar di kanvas.' : 'Your role cannot draw on this canvas.'
+        );
+        return;
+      }
       const newLayerId = `draw-${Date.now().toString(36)}`;
       const drawLayer: DesignLayer = {
         id: newLayerId,
@@ -276,8 +336,9 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
         strokeWidth: brushSize,
         points: [{ x: pt.x, y: pt.y }],
       };
-      commitDoc((prev) => ({ ...prev, layers: [...prev.layers, drawLayer] }));
+      commitDoc((prev) => ({ ...prev, layers: [...prev.layers, drawLayer] }), newLayerId);
       setSelectedLayerId(newLayerId);
+      collab.acquireLock(newLayerId, drawLayer.name);
       dragStateRef.current = {
         mode: 'draw',
         layerId: newLayerId,
@@ -294,8 +355,17 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
       const l = doc.layers[i];
       if (!l.visible) continue;
       if (pt.x >= l.x && pt.x <= l.x + l.width && pt.y >= l.y && pt.y <= l.y + l.height) {
-        setSelectedLayerId(l.id);
-        if (!l.locked) {
+        selectLayerWithSoftLock(l);
+        const peerLock = collab.isLockedByPeer(l.id);
+        if (peerLock) {
+          setStatusMessage(
+            isId
+              ? `${l.name} sedang dikunci oleh ${peerLock.actorName}.`
+              : `${l.name} is currently locked by ${peerLock.actorName}.`
+          );
+          return;
+        }
+        if (!l.locked && collab.canEdit) {
           dragStateRef.current = {
             mode: 'move',
             layerId: l.id,
@@ -308,10 +378,18 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
         return;
       }
     }
-    setSelectedLayerId(null);
+    selectLayerWithSoftLock(null);
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = canvasRef.current;
+    if (canvas) {
+      const rect = canvas.getBoundingClientRect();
+      const xPct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+      const yPct = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+      collab.sendCursorMove(xPct, yPct, true, selectedLayerId);
+    }
+
     const drag = dragStateRef.current;
     if (!drag) return;
     const pt = toCanvasCoords(e);
@@ -319,28 +397,39 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     if (drag.mode === 'move') {
       const dx = pt.x - drag.startCanvasX;
       const dy = pt.y - drag.startCanvasY;
-      commitDoc((prev) => ({
-        ...prev,
-        layers: prev.layers.map((l) =>
-          l.id === drag.layerId
-            ? { ...l, x: Math.round(drag.origX + dx), y: Math.round(drag.origY + dy) }
-            : l
-        ),
-      }));
+      commitDoc(
+        (prev) => ({
+          ...prev,
+          layers: prev.layers.map((l) =>
+            l.id === drag.layerId
+              ? { ...l, x: Math.round(drag.origX + dx), y: Math.round(drag.origY + dy) }
+              : l
+          ),
+        }),
+        drag.layerId
+      );
     } else if (drag.mode === 'draw') {
-      commitDoc((prev) => ({
-        ...prev,
-        layers: prev.layers.map((l) =>
-          l.id === drag.layerId
-            ? { ...l, points: [...(l.points || []), { x: pt.x, y: pt.y }] }
-            : l
-        ),
-      }));
+      commitDoc(
+        (prev) => ({
+          ...prev,
+          layers: prev.layers.map((l) =>
+            l.id === drag.layerId
+              ? { ...l, points: [...(l.points || []), { x: pt.x, y: pt.y }] }
+              : l
+          ),
+        }),
+        drag.layerId
+      );
     }
   };
 
   const handleCanvasPointerUp = () => {
     dragStateRef.current = null;
+  };
+
+  const handleCanvasPointerLeave = () => {
+    dragStateRef.current = null;
+    collab.sendCursorMove(0, 0, false, selectedLayerId);
   };
 
   const addLayer = (kind: 'text' | 'rect' | 'circle' | 'starter-photo', imageUrl?: string) => {
@@ -438,10 +527,13 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
   const updateSelectedLayer = (patch: Partial<DesignLayer>) => {
     if (!selectedLayerId) return;
-    commitDoc((prev) => ({
-      ...prev,
-      layers: prev.layers.map((l) => (l.id === selectedLayerId ? { ...l, ...patch } : l)),
-    }));
+    commitDoc(
+      (prev) => ({
+        ...prev,
+        layers: prev.layers.map((l) => (l.id === selectedLayerId ? { ...l, ...patch } : l)),
+      }),
+      selectedLayerId
+    );
   };
 
   const updateAdjustments = (patch: Partial<DesignCanvasAdjustments>) => {
@@ -554,12 +646,20 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     }
   };
 
-  const handleCopyRoomLink = () => {
-    if (typeof window === 'undefined') return;
-    navigator.clipboard?.writeText(window.location.href).catch(() => {});
-    setCopiedRoom(true);
-    setTimeout(() => setCopiedRoom(false), 2000);
-  };
+  const handleJumpToAnchor = useCallback((anchor: CollabCommentAnchor) => {
+    if (anchor.kind === 'design' && anchor.layerId) {
+      setSelectedLayerId(anchor.layerId);
+      setRightTab('layers');
+    }
+  }, []);
+
+  if (collab.connectionState === 'denied' && !collab.access.allowed) {
+    return (
+      <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center bg-slate-50 dark:bg-[#0B0D11] px-4">
+        <CollabAccessGateOverlay collab={collab} lang={lang} onOpenAuth={onOpenAuth} />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-[calc(100vh-3.5rem)] flex flex-col bg-slate-50 dark:bg-[#0B0D11]">
@@ -570,8 +670,9 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             aria-label={isId ? 'Judul proyek desain' : 'Design project title'}
             type="text"
             value={doc.title}
+            readOnly={!collab.canEdit}
             onChange={(e) => commitDoc((prev) => ({ ...prev, title: e.target.value }))}
-            className="font-display font-semibold text-sm sm:text-base bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#2A303E] focus:border-[#2563EB] rounded-md px-2 py-1 text-slate-900 dark:text-white focus:outline-none w-[220px] sm:w-[290px]"
+            className="font-display font-semibold text-sm sm:text-base bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#2A303E] focus:border-[#2563EB] rounded-md px-2 py-1 text-slate-900 dark:text-white focus:outline-none w-[200px] sm:w-[260px]"
           />
           <span className="hidden sm:inline text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
             {doc.width} × {doc.height} px
@@ -579,20 +680,13 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={handleCopyRoomLink}
-            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C212C] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            {copiedRoom ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Users className="w-3.5 h-3.5 text-[#2563EB]" />}
-            <span>
-              {copiedRoom
-                ? isId
-                  ? 'Tautan Disalin'
-                  : 'Link Copied'
-                : `${participants.length || 1} ${isId ? 'Kolaborator' : 'Live'}${connected ? '' : ''}`}
-            </span>
-          </button>
+          <CollabWorkspaceBar
+            collab={collab}
+            kind="design"
+            lang={lang}
+            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenCommentsDrawer={() => setCommentsDrawerOpen(true)}
+          />
 
           <button
             type="button"
@@ -605,8 +699,9 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
           <button
             type="button"
+            disabled={!collab.canExport}
             onClick={() => handleExport('png')}
-            className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="h-8 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{isId ? 'Ekspor PNG' : 'Export PNG'}</span>
@@ -781,18 +876,25 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
 
         {/* Center Interactive Canvas Stage */}
         <section className="lg:col-span-7 p-4 sm:p-6 flex flex-col items-center justify-center bg-slate-100/80 dark:bg-[#0B0D11] relative overflow-auto">
-          <div className="w-full max-w-[820px] flex flex-col items-center gap-3">
-            <canvas
-              ref={canvasRef}
-              data-testid="design-studio-canvas"
-              onPointerDown={handleCanvasPointerDown}
-              onPointerMove={handleCanvasPointerMove}
-              onPointerUp={handleCanvasPointerUp}
-              onPointerLeave={handleCanvasPointerUp}
-              className={`max-w-full max-h-[68vh] w-auto h-auto rounded-lg shadow-xl border border-slate-300 dark:border-[#2A303E] touch-none ${
-                activeTool === 'brush' ? 'cursor-crosshair' : 'cursor-grab'
-              }`}
-            />
+          <div ref={stageWrapperRef} className="w-full max-w-[820px] flex flex-col items-center gap-3">
+            <div className="relative inline-block max-w-full">
+              <canvas
+                ref={canvasRef}
+                data-testid="design-studio-canvas"
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
+                onPointerLeave={handleCanvasPointerLeave}
+                className={`max-w-full max-h-[68vh] w-auto h-auto rounded-lg shadow-xl border border-slate-300 dark:border-[#2A303E] touch-none ${
+                  activeTool === 'brush' ? 'cursor-crosshair' : 'cursor-grab'
+                }`}
+              />
+              <CollabCursorsOverlay
+                peers={collab.remotePeers}
+                designComments={collab.comments}
+                onSelectComment={() => setCommentsDrawerOpen(true)}
+              />
+            </div>
 
             {statusMessage && (
               <div
@@ -953,21 +1055,34 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                   <div className="space-y-1.5">
                     {[...doc.layers].reverse().map((layer) => {
                       const active = layer.id === selectedLayerId;
+                      const peerLock = collab.isLockedByPeer(layer.id);
                       return (
                         <div
                           key={layer.id}
                           className={`rounded-lg border px-2.5 py-2 flex items-center justify-between gap-2 ${
-                            active
-                              ? 'border-[#2563EB] bg-blue-50/70 dark:bg-blue-500/10'
-                              : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#141821]'
+                            peerLock
+                              ? 'border-amber-400 dark:border-amber-500/60 bg-amber-50/70 dark:bg-amber-950/20'
+                              : active
+                                ? 'border-[#2563EB] bg-blue-50/70 dark:bg-blue-500/10'
+                                : 'border-slate-200 dark:border-[#232732] bg-white dark:bg-[#141821]'
                           }`}
                         >
                           <button
                             type="button"
-                            onClick={() => setSelectedLayerId(layer.id)}
-                            className="flex-1 text-left text-xs font-medium text-slate-800 dark:text-slate-100 truncate cursor-pointer"
+                            onClick={() => selectLayerWithSoftLock(layer)}
+                            className="flex-1 text-left min-w-0 cursor-pointer"
                           >
-                            {layer.name}
+                            <span className="block text-xs font-medium text-slate-800 dark:text-slate-100 truncate">
+                              {layer.name}
+                            </span>
+                            {peerLock && (
+                              <span
+                                style={{ color: peerLock.color }}
+                                className="block text-[10px] font-medium truncate"
+                              >
+                                {isId ? `Disunting: ${peerLock.actorName}` : `Editing: ${peerLock.actorName}`}
+                              </span>
+                            )}
                           </button>
                           <div className="flex items-center gap-1 shrink-0">
                             <button
@@ -1190,6 +1305,36 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           </div>
         </aside>
       </div>
+
+      {/* Real-Time Collaboration Modals & Overlays */}
+      <CollabAccessGateOverlay collab={collab} lang={lang} onOpenAuth={onOpenAuth} />
+      <CollabShareAccessModal
+        isOpen={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        collab={collab}
+        kind="design"
+        slug={projectSlug}
+        lang={lang}
+      />
+      <CollabCommentsDrawer
+        isOpen={commentsDrawerOpen}
+        onClose={() => setCommentsDrawerOpen(false)}
+        collab={collab}
+        lang={lang}
+        defaultAnchor={{
+          kind: 'design',
+          xPct: lastCanvasAnchorPct.xPct,
+          yPct: lastCanvasAnchorPct.yPct,
+          layerId: selectedLayer?.id,
+          layerName: selectedLayer?.name,
+        }}
+        anchorLabel={
+          selectedLayer
+            ? `${selectedLayer.name} (${Math.round(lastCanvasAnchorPct.xPct)}%, ${Math.round(lastCanvasAnchorPct.yPct)}%)`
+            : `${isId ? 'Kanvas' : 'Canvas'} (${Math.round(lastCanvasAnchorPct.xPct)}%, ${Math.round(lastCanvasAnchorPct.yPct)}%)`
+        }
+        onJumpToAnchor={handleJumpToAnchor}
+      />
     </div>
   );
 };

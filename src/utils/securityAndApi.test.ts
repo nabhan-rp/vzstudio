@@ -91,7 +91,7 @@ test('Native Akun VZ OIDC PKCE configuration resolves accounts.vz.gay, myaccount
   assert.equal(cfg.domain, DEFAULT_VZ_ACCOUNTS_DOMAIN);
   assert.equal(cfg.domain, 'accounts.vz.gay');
   assert.equal(cfg.clientId, DEFAULT_VZ_OIDC_CLIENT_ID);
-  assert.equal(cfg.clientId, 'vzconvert');
+  assert.equal(cfg.clientId, 'vzstudio');
   assert.equal(cfg.canonicalOrigin, CANONICAL_CONVERT_ORIGIN);
   assert.equal(cfg.redirectUri, 'https://convert.vz.gay/auth/callback');
   assert.equal(cfg.myAccountUrl, VZ_MYACCOUNT_URL);

@@ -1,16 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Check,
   Cloud,
   Disc3,
   Download,
+  Lock,
   Pause,
   Play,
   Radio,
   Repeat,
   RotateCcw,
   Upload,
-  Users,
   Volume2,
 } from 'lucide-react';
 import type { Language } from '../../types/converter';
@@ -24,6 +23,14 @@ import {
   encodeStereoFloatToWav,
 } from '../../utils/studioEngines';
 import { useStudioCollab } from '../../utils/useStudioCollab';
+import {
+  CollabAccessGateOverlay,
+  CollabCursorsOverlay,
+  CollabWorkspaceBar,
+} from '../collab/CollabWorkspaceBar';
+import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
+import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
 interface AudioMixerStudioViewProps {
   projectSlug: string;
@@ -31,6 +38,7 @@ interface AudioMixerStudioViewProps {
   displayName: string;
   byosProfiles: ConnectedByosProfile[];
   onOpenByos: () => void;
+  onOpenAuth?: () => void;
 }
 
 const INITIAL_DECK_A: DjDeckState = {
@@ -90,6 +98,7 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   displayName,
   byosProfiles,
   onOpenByos,
+  onOpenAuth,
 }) => {
   const isId = lang === 'id';
   const [deckA, setDeckA] = useState<DjDeckState>(INITIAL_DECK_A);
@@ -99,7 +108,9 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   const [isRecording, setIsRecording] = useState(false);
   const [activePad, setActivePad] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
-  const [copiedRoom, setCopiedRoom] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
+  const [focusedDeck, setFocusedDeck] = useState<'A' | 'B' | 'master'>('master');
   const [vuLevel, setVuLevel] = useState(12);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
@@ -113,14 +124,109 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   const handleRemoteMixer = useCallback((remote: Record<string, unknown>) => {
     if (typeof remote.crossfader === 'number') setCrossfader(remote.crossfader);
     if (typeof remote.masterVol === 'number') setMasterVol(remote.masterVol);
+    if (remote.deckA && typeof remote.deckA === 'object') {
+      const rA = remote.deckA as Partial<DjDeckState>;
+      setDeckA((prev) => ({
+        ...prev,
+        pitchPercent: typeof rA.pitchPercent === 'number' ? rA.pitchPercent : prev.pitchPercent,
+        volume: typeof rA.volume === 'number' ? rA.volume : prev.volume,
+        eqLow: typeof rA.eqLow === 'number' ? rA.eqLow : prev.eqLow,
+        eqMid: typeof rA.eqMid === 'number' ? rA.eqMid : prev.eqMid,
+        eqHigh: typeof rA.eqHigh === 'number' ? rA.eqHigh : prev.eqHigh,
+        loopEnabled: typeof rA.loopEnabled === 'boolean' ? rA.loopEnabled : prev.loopEnabled,
+      }));
+    }
+    if (remote.deckB && typeof remote.deckB === 'object') {
+      const rB = remote.deckB as Partial<DjDeckState>;
+      setDeckB((prev) => ({
+        ...prev,
+        pitchPercent: typeof rB.pitchPercent === 'number' ? rB.pitchPercent : prev.pitchPercent,
+        volume: typeof rB.volume === 'number' ? rB.volume : prev.volume,
+        eqLow: typeof rB.eqLow === 'number' ? rB.eqLow : prev.eqLow,
+        eqMid: typeof rB.eqMid === 'number' ? rB.eqMid : prev.eqMid,
+        eqHigh: typeof rB.eqHigh === 'number' ? rB.eqHigh : prev.eqHigh,
+        loopEnabled: typeof rB.loopEnabled === 'boolean' ? rB.loopEnabled : prev.loopEnabled,
+      }));
+    }
   }, []);
 
-  const { participants, broadcastState } = useStudioCollab<Record<string, unknown>>({
+  const handleRemoteTransport = useCallback((transport: CollabTransportSync) => {
+    if (transport.kind !== 'mixer') return;
+    if (typeof transport.crossfader === 'number') setCrossfader(transport.crossfader);
+    if (typeof transport.masterVol === 'number') setMasterVol(transport.masterVol);
+    if (typeof transport.deckAPlaying === 'boolean') {
+      setDeckA((prev) => ({ ...prev, isPlaying: transport.deckAPlaying! }));
+    }
+    if (typeof transport.deckBPlaying === 'boolean') {
+      setDeckB((prev) => ({ ...prev, isPlaying: transport.deckBPlaying! }));
+    }
+  }, []);
+
+  const collab = useStudioCollab<Record<string, unknown>>({
     roomSlug: projectSlug,
     studioKind: 'mixer',
     displayName,
     onRemoteState: handleRemoteMixer,
+    onRemoteTransport: handleRemoteTransport,
   });
+
+  const emitMixerTransport = useCallback(
+    (overrides?: Partial<{ deckAPlaying: boolean; deckBPlaying: boolean; crossfader: number; masterVol: number }>) => {
+      if (!collab.canSyncPlayback) return;
+      const nextA = overrides?.deckAPlaying ?? deckA.isPlaying;
+      const nextB = overrides?.deckBPlaying ?? deckB.isPlaying;
+      collab.broadcastTransport({
+        kind: 'mixer',
+        isPlaying: nextA || nextB,
+        deckAPlaying: nextA,
+        deckBPlaying: nextB,
+        deckABpm: Number((deckA.bpm * computeDeckPlaybackRate(deckA.pitchPercent)).toFixed(1)),
+        deckBBpm: Number((deckB.bpm * computeDeckPlaybackRate(deckB.pitchPercent)).toFixed(1)),
+        crossfader: overrides?.crossfader ?? crossfader,
+        masterVol: overrides?.masterVol ?? masterVol,
+      });
+    },
+    [collab, crossfader, deckA, deckB, masterVol]
+  );
+
+  const updateDeckGuarded = useCallback(
+    (deckId: 'A' | 'B', updater: (prev: DjDeckState) => DjDeckState) => {
+      if (!collab.canEdit) {
+        setStatusMsg(
+          isId
+            ? 'Mode lihat/komentar saja — Anda tidak memiliki izin mengubah pengaturan deck.'
+            : 'Read/comment only — you do not have permission to adjust deck controls.'
+        );
+        return;
+      }
+      const lockTarget = `deck-${deckId}`;
+      const peerLock = collab.isLockedByPeer(lockTarget);
+      if (peerLock) {
+        setStatusMsg(
+          isId
+            ? `Deck ${deckId} sedang digunakan oleh ${peerLock.actorName}.`
+            : `Deck ${deckId} is currently controlled by ${peerLock.actorName}.`
+        );
+        return;
+      }
+      setFocusedDeck(deckId);
+      collab.acquireLock(lockTarget, `Deck ${deckId}`);
+      if (deckId === 'A') {
+        setDeckA((prev) => {
+          const next = updater(prev);
+          collab.broadcastState({ deckA: next, deckB, crossfader, masterVol }, lockTarget);
+          return next;
+        });
+      } else {
+        setDeckB((prev) => {
+          const next = updater(prev);
+          collab.broadcastState({ deckA, deckB: next, crossfader, masterVol }, lockTarget);
+          return next;
+        });
+      }
+    },
+    [collab, crossfader, deckA, deckB, isId, masterVol]
+  );
 
   const ensureAudioCtx = useCallback(() => {
     if (!audioCtxRef.current && typeof window !== 'undefined') {
@@ -281,6 +387,16 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   }, [deckA.volume, deckA.pitchPercent, deckB.volume, deckB.pitchPercent, crossfader, masterVol]);
 
   const toggleDeckPlay = (deckId: 'A' | 'B') => {
+    const lockTarget = `deck-${deckId}`;
+    const peerLock = collab.isLockedByPeer(lockTarget);
+    if (peerLock) {
+      setStatusMsg(
+        isId
+          ? `Deck ${deckId} sedang digunakan oleh ${peerLock.actorName}.`
+          : `Deck ${deckId} is currently controlled by ${peerLock.actorName}.`
+      );
+      return;
+    }
     ensureAudioCtx();
     const isA = deckId === 'A';
     const deck = isA ? deckA : deckB;
@@ -291,7 +407,11 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
       if (deck.isPlaying) elem.pause();
       else elem.play().catch(() => {});
     }
-    setDeck((prev) => ({ ...prev, isPlaying: !prev.isPlaying }));
+    const nextPlaying = !deck.isPlaying;
+    setFocusedDeck(deckId);
+    if (collab.canEdit) collab.acquireLock(lockTarget, `Deck ${deckId}`);
+    setDeck((prev) => ({ ...prev, isPlaying: nextPlaying }));
+    emitMixerTransport(isA ? { deckAPlaying: nextPlaying } : { deckBPlaying: nextPlaying });
   };
 
   const handleLoadDeckFile = (deckId: 'A' | 'B', e: React.ChangeEvent<HTMLInputElement>) => {
@@ -351,17 +471,35 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
 
   const renderDeckCard = (
     deck: DjDeckState,
-    setDeck: React.Dispatch<React.SetStateAction<DjDeckState>>,
     fileRef: React.RefObject<HTMLInputElement | null>
   ) => {
     const effectiveBpm = (deck.bpm * computeDeckPlaybackRate(deck.pitchPercent)).toFixed(1);
+    const peerLock = collab.isLockedByPeer(`deck-${deck.deckId}`);
     return (
-      <section className="rounded-2xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-5 space-y-5">
+      <section
+        onClick={() => setFocusedDeck(deck.deckId)}
+        className={`rounded-2xl border bg-white dark:bg-[#13161C] p-5 space-y-5 transition-colors ${
+          peerLock
+            ? 'border-amber-400 dark:border-amber-500/70'
+            : 'border-slate-200 dark:border-[#232732]'
+        }`}
+      >
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-mono text-[#2563EB] dark:text-blue-400">
-              DECK {deck.deckId} · {effectiveBpm} BPM
-            </p>
+            <div className="flex items-center gap-2">
+              <p className="text-xs font-mono text-[#2563EB] dark:text-blue-400">
+                DECK {deck.deckId} · {effectiveBpm} BPM
+              </p>
+              {peerLock && (
+                <span
+                  style={{ color: peerLock.color }}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium"
+                >
+                  <Lock className="w-3 h-3" />
+                  {peerLock.actorName}
+                </span>
+              )}
+            </div>
             <h2 className="font-display text-lg font-bold text-slate-900 dark:text-white truncate">
               {deck.trackTitle}
             </h2>
@@ -416,14 +554,14 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setDeck((d) => ({ ...d, positionSec: d.cuePointSec }))}
+                onClick={() => updateDeckGuarded(deck.deckId, (d) => ({ ...d, positionSec: d.cuePointSec }))}
                 className="h-10 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C212C] cursor-pointer"
               >
                 CUE
               </button>
               <button
                 type="button"
-                onClick={() => setDeck((d) => ({ ...d, loopEnabled: !d.loopEnabled }))}
+                onClick={() => updateDeckGuarded(deck.deckId, (d) => ({ ...d, loopEnabled: !d.loopEnabled }))}
                 className={`h-10 px-3 rounded-lg border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer ${
                   deck.loopEnabled
                     ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-400'
@@ -446,7 +584,9 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
                 max={16}
                 step={0.5}
                 value={deck.pitchPercent}
-                onChange={(e) => setDeck((d) => ({ ...d, pitchPercent: Number(e.target.value) }))}
+                onChange={(e) =>
+                  updateDeckGuarded(deck.deckId, (d) => ({ ...d, pitchPercent: Number(e.target.value) }))
+                }
                 className="w-full accent-[#2563EB] mt-1"
               />
             </label>
@@ -476,7 +616,9 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
                 max={max}
                 step={field === 'volume' ? 0.05 : 1}
                 value={deck[field]}
-                onChange={(e) => setDeck((d) => ({ ...d, [field]: Number(e.target.value) }))}
+                onChange={(e) =>
+                  updateDeckGuarded(deck.deckId, (d) => ({ ...d, [field]: Number(e.target.value) }))
+                }
                 className="w-full accent-[#2563EB] mt-1"
               />
             </label>
@@ -485,6 +627,27 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
       </section>
     );
   };
+
+  const handleJumpToAnchor = useCallback((anchor: CollabCommentAnchor) => {
+    if (anchor.kind === 'mixer') {
+      setFocusedDeck(anchor.deck);
+    }
+  }, []);
+
+  const activeDeckBpm =
+    focusedDeck === 'A'
+      ? Number((deckA.bpm * computeDeckPlaybackRate(deckA.pitchPercent)).toFixed(1))
+      : focusedDeck === 'B'
+        ? Number((deckB.bpm * computeDeckPlaybackRate(deckB.pitchPercent)).toFixed(1))
+        : Math.round((deckA.bpm + deckB.bpm) / 2);
+
+  if (collab.connectionState === 'denied' && !collab.access.allowed) {
+    return (
+      <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center bg-slate-50 dark:bg-[#0B0D11] px-4">
+        <CollabAccessGateOverlay collab={collab} lang={lang} onOpenAuth={onOpenAuth} />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-[calc(100vh-3.5rem)] bg-slate-50 dark:bg-[#0B0D11] pb-12">
@@ -503,18 +666,13 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(window.location.href).catch(() => {});
-              setCopiedRoom(true);
-              setTimeout(() => setCopiedRoom(false), 2000);
-            }}
-            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            {copiedRoom ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Users className="w-3.5 h-3.5 text-[#2563EB]" />}
-            <span>{copiedRoom ? (isId ? 'Tautan Disalin' : 'Copied') : `${participants.length || 1} Live`}</span>
-          </button>
+          <CollabWorkspaceBar
+            collab={collab}
+            kind="mixer"
+            lang={lang}
+            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenCommentsDrawer={() => setCommentsDrawerOpen(true)}
+          />
 
           <button
             type="button"
@@ -527,8 +685,9 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
 
           <button
             type="button"
+            disabled={!collab.canExport}
             onClick={handleSaveSetBundle}
-            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 disabled:opacity-50 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>.vzstudio</span>
@@ -536,11 +695,12 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
 
           <button
             type="button"
+            disabled={!collab.canExport}
             onClick={handleToggleRecordMix}
-            className={`h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+            className={`h-8 px-3.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50 cursor-pointer ${
               isRecording
                 ? 'bg-red-600 hover:bg-red-700 text-white'
-                : 'bg-[#2563EB] hover:bg-[#1D4ED8] text-white'
+                : 'bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white text-white dark:text-slate-900'
             }`}
           >
             <Radio className="w-3.5 h-3.5" />
@@ -557,7 +717,18 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
         </div>
       </div>
 
-      <div className="max-w-[1360px] mx-auto px-4 sm:px-6 pt-6 space-y-6">
+      <div
+        className="max-w-[1360px] mx-auto px-4 sm:px-6 pt-6 space-y-6 relative"
+        onPointerMove={(e) => {
+          const rect = e.currentTarget.getBoundingClientRect();
+          const xPct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+          const yPct = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+          collab.sendCursorMove(xPct, yPct, true, `deck-${focusedDeck}`);
+        }}
+        onPointerLeave={() => collab.sendCursorMove(0, 0, false, null)}
+      >
+        <CollabCursorsOverlay peers={collab.remotePeers} />
+
         {statusMsg && (
           <div
             role="status"
@@ -569,8 +740,8 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
 
         {/* Dual Decks Grid */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {renderDeckCard(deckA, setDeckA, fileInputARef)}
-          {renderDeckCard(deckB, setDeckB, fileInputBRef)}
+          {renderDeckCard(deckA, fileInputARef)}
+          {renderDeckCard(deckB, fileInputBRef)}
         </div>
 
         {/* Center Crossfader + Master Console + 8 Sampler Pads */}
@@ -583,8 +754,10 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  if (!collab.canEdit) return;
                   setCrossfader(0);
-                  broadcastState({ crossfader: 0, masterVol });
+                  collab.broadcastState({ deckA, deckB, crossfader: 0, masterVol });
+                  emitMixerTransport({ crossfader: 0 });
                 }}
                 className="text-xs text-[#2563EB] hover:underline inline-flex items-center gap-1 cursor-pointer"
               >
@@ -607,9 +780,12 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
                 step={0.02}
                 value={crossfader}
                 onChange={(e) => {
+                  if (!collab.canEdit) return;
                   const val = Number(e.target.value);
+                  setFocusedDeck('master');
                   setCrossfader(val);
-                  broadcastState({ crossfader: val, masterVol });
+                  collab.broadcastState({ deckA, deckB, crossfader: val, masterVol });
+                  emitMixerTransport({ crossfader: val });
                 }}
                 className="w-full accent-[#2563EB]"
               />
@@ -631,9 +807,12 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
                 step={0.02}
                 value={masterVol}
                 onChange={(e) => {
+                  if (!collab.canEdit) return;
                   const val = Number(e.target.value);
+                  setFocusedDeck('master');
                   setMasterVol(val);
-                  broadcastState({ crossfader, masterVol: val });
+                  collab.broadcastState({ deckA, deckB, crossfader, masterVol: val });
+                  emitMixerTransport({ masterVol: val });
                 }}
                 className="w-full accent-[#2563EB]"
               />
@@ -681,6 +860,34 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
           </section>
         </div>
       </div>
+
+      {/* Real-Time Collaboration Modals & Overlays */}
+      <CollabAccessGateOverlay collab={collab} lang={lang} onOpenAuth={onOpenAuth} />
+      <CollabShareAccessModal
+        isOpen={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        collab={collab}
+        kind="mixer"
+        slug={projectSlug}
+        lang={lang}
+      />
+      <CollabCommentsDrawer
+        isOpen={commentsDrawerOpen}
+        onClose={() => setCommentsDrawerOpen(false)}
+        collab={collab}
+        lang={lang}
+        defaultAnchor={{
+          kind: 'mixer',
+          deck: focusedDeck,
+          bpm: activeDeckBpm,
+        }}
+        anchorLabel={
+          focusedDeck === 'master'
+            ? `Master · ${activeDeckBpm} BPM`
+            : `Deck ${focusedDeck} · ${activeDeckBpm} BPM`
+        }
+        onJumpToAnchor={handleJumpToAnchor}
+      />
     </div>
   );
 };

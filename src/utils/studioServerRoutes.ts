@@ -11,16 +11,18 @@
 import crypto from 'node:crypto';
 import type { Server as HttpServer } from 'node:http';
 import type { Express, Request, Response } from 'express';
-import { WebSocketServer, type WebSocket } from 'ws';
 import { INITIAL_PHOTO_BOARDS, INITIAL_VZ_PHOTOS, STUDIO_MEDIA_ASSETS } from '../data/studioCatalog';
 import type {
-  CollabParticipant,
   PhotoBoard,
   PhotoItem,
   PhotoSearchSource,
   VzVideoHandoffRequest,
 } from '../types/studio';
 import { buildVzVideoHandoffManifest } from './studioEngines';
+import {
+  mountCollabServerAndWebSockets,
+  type CollabServerAuthOptions,
+} from './studioCollabServer';
 
 interface TempMediaEntry {
   token: string;
@@ -29,15 +31,6 @@ interface TempMediaEntry {
   fileName: string;
   createdAt: number;
   expiresAt: number;
-}
-
-interface ActiveCollabRoom {
-  roomSlug: string;
-  studioKind: 'design' | 'multimedia' | 'mixer';
-  revision: number;
-  payload: Record<string, unknown> | null;
-  clients: Map<WebSocket, CollabParticipant>;
-  updatedAt: string;
 }
 
 const MAX_TEMP_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB per local dev upload
@@ -55,8 +48,6 @@ const ALLOWED_IMAGE_MIMES = new Set([
   'audio/wav',
   'audio/mpeg',
 ]);
-
-const COLLAB_COLORS = ['#2563EB', '#059669', '#D97706', '#E11D48', '#7C3AED', '#0891B2'];
 
 // Curated visual web index (including Pinterest visual inspiration entries) so search works reliably
 // even in offline/rate-limited sandboxes, combined with live Wikimedia Commons & Openverse queries!
@@ -358,11 +349,14 @@ async function queryOpenversePhotos(query: string, limit = 8): Promise<PhotoItem
   }
 }
 
-export function mountStudioBackendAndWebSockets(app: Express, httpServer: HttpServer): void {
+export function mountStudioBackendAndWebSockets(
+  app: Express,
+  httpServer: HttpServer,
+  collabAuthOptions?: CollabServerAuthOptions
+): void {
   const tempMediaStore = new Map<string, TempMediaEntry>();
   const photoStore: PhotoItem[] = [...INITIAL_VZ_PHOTOS];
   const boardStore: PhotoBoard[] = [...INITIAL_PHOTO_BOARDS];
-  const collabRooms = new Map<string, ActiveCollabRoom>();
 
   // Periodic cleanup of expired ephemeral media buffers (3-hour max TTL)
   const cleanupTimer = setInterval(() => {
@@ -375,143 +369,8 @@ export function mountStudioBackendAndWebSockets(app: Express, httpServer: HttpSe
   }, 60_000);
   cleanupTimer.unref?.();
 
-  // ── 1. Real-Time Collaborative WebSocket Server (`/ws/collab`, mirrors StudioCollabRoomDO)
-  const wss = new WebSocketServer({ noServer: true });
-
-  httpServer.on('upgrade', (request, socket, head) => {
-    try {
-      const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost:3000'}`);
-      if (url.pathname !== '/ws/collab') {
-        return; // Allow Vite or other listeners to handle unrelated upgrade paths
-      }
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request, url);
-      });
-    } catch {
-      socket.destroy();
-    }
-  });
-
-  wss.on('connection', (ws: WebSocket, _req: unknown, url?: URL) => {
-    const parsedUrl = url || new URL('http://localhost:3000/ws/collab');
-    const roomSlug =
-      (parsedUrl.searchParams.get('room') || 'default')
-        .replace(/[^a-zA-Z0-9_-]/g, '')
-        .slice(0, 64) || 'default';
-    const rawStudio = parsedUrl.searchParams.get('studio');
-    const studioKind: 'design' | 'multimedia' | 'mixer' =
-      rawStudio === 'multimedia' || rawStudio === 'mixer' ? rawStudio : 'design';
-    const displayName = (parsedUrl.searchParams.get('name') || 'Kreator').trim().slice(0, 32) || 'Kreator';
-
-    let room = collabRooms.get(roomSlug);
-    if (!room) {
-      room = {
-        roomSlug,
-        studioKind,
-        revision: 1,
-        payload: null,
-        clients: new Map(),
-        updatedAt: new Date().toISOString(),
-      };
-      collabRooms.set(roomSlug, room);
-    }
-
-    const clientId = crypto.randomBytes(6).toString('hex');
-    const participant: CollabParticipant = {
-      clientId,
-      name: displayName,
-      color: COLLAB_COLORS[room.clients.size % COLLAB_COLORS.length],
-      cursorX: 0,
-      cursorY: 0,
-      joinedAt: new Date().toISOString(),
-    };
-    room.clients.set(ws, participant);
-
-    const broadcastRoom = (message: Record<string, unknown>, exclude?: WebSocket) => {
-      const encoded = JSON.stringify(message);
-      for (const peer of room!.clients.keys()) {
-        if (peer !== exclude && peer.readyState === peer.OPEN) {
-          peer.send(encoded);
-        }
-      }
-    };
-
-    // Send initial authoritative room snapshot to joining client
-    ws.send(
-      JSON.stringify({
-        type: 'studio:init',
-        roomSlug,
-        clientId,
-        revision: room.revision,
-        payload: room.payload,
-        participants: Array.from(room.clients.values()),
-      })
-    );
-
-    broadcastRoom(
-      {
-        type: 'presence:update',
-        roomSlug,
-        participants: Array.from(room.clients.values()),
-      },
-      ws
-    );
-
-    ws.on('message', (rawData) => {
-      try {
-        const msg = JSON.parse(String(rawData)) as {
-          type?: string;
-          payload?: Record<string, unknown>;
-          x?: number;
-          y?: number;
-        };
-
-        if (msg.type === 'studio:sync' && msg.payload && typeof msg.payload === 'object') {
-          room!.revision += 1;
-          room!.payload = msg.payload;
-          room!.updatedAt = new Date().toISOString();
-          broadcastRoom(
-            {
-              type: 'studio:sync',
-              roomSlug,
-              senderId: clientId,
-              revision: room!.revision,
-              payload: msg.payload,
-            },
-            ws
-          );
-        } else if (msg.type === 'cursor:move' && typeof msg.x === 'number' && typeof msg.y === 'number') {
-          participant.cursorX = Math.max(0, Math.min(1, msg.x));
-          participant.cursorY = Math.max(0, Math.min(1, msg.y));
-          broadcastRoom(
-            {
-              type: 'cursor:move',
-              roomSlug,
-              clientId,
-              name: participant.name,
-              color: participant.color,
-              x: participant.cursorX,
-              y: participant.cursorY,
-            },
-            ws
-          );
-        }
-      } catch {
-        // Ignore invalid WS frames
-      }
-    });
-
-    ws.on('close', () => {
-      room?.clients.delete(ws);
-      if (room) {
-        broadcastRoom({
-          type: 'presence:update',
-          roomSlug,
-          participants: Array.from(room.clients.values()),
-        });
-      }
-    });
-  });
+  // ── 1. Real-Time Collaborative WebSocket Server + User Role & Role Link APIs ──
+  mountCollabServerAndWebSockets(app, httpServer, collabAuthOptions);
 
   // ── 2. Headless `media.vz.gay/*` Temp Media Preview & Handoff APIs ──────────
   app.get('/api/v1/media/health', (_req: Request, res: Response) => {
@@ -834,19 +693,6 @@ export function mountStudioBackendAndWebSockets(app: Express, httpServer: HttpSe
       externalExploreUrl: q
         ? `https://www.pinterest.com/search/pins/?q=${encodeURIComponent(q)}`
         : 'https://www.pinterest.com/ideas/',
-    });
-  });
-
-  // ── 5. Studio Room Snapshot Fallback API ────────────────────────────────────
-  app.get('/api/v1/studio/rooms/:slug', (req: Request, res: Response) => {
-    const slug = String(req.params.slug || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
-    const room = collabRooms.get(slug);
-    res.json({
-      ok: true,
-      roomSlug: slug,
-      revision: room?.revision || 1,
-      participants: room ? Array.from(room.clients.values()) : [],
-      payload: room?.payload || null,
     });
   });
 }

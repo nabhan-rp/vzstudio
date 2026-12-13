@@ -21,12 +21,25 @@ import {
 import {
   clearVolatileAuthSessionStorage,
   initVzAccountsClient,
+  isLocalPreviewHostAllowed,
   loginWithVzAccountsRedirect,
   logoutFromVzAccounts,
   readVerifiedLocalStorage,
   resolveVzAccountsConfig,
+  subscribeAuthSyncEvents,
   writeVerifiedLocalStorage,
+  type AuthSurfaceScope,
 } from './utils/vzAccountsClient';
+
+const GUEST_AUTH_USER: AuthSessionUser = {
+  isAuthenticated: false,
+  isAdmin: false,
+  role: 'guest',
+  email: null,
+  name: null,
+  provider: 'guest',
+  authMethod: 'guest',
+};
 
 function getInitialTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
@@ -53,14 +66,10 @@ export default function App() {
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
-  const [authUser, setAuthUser] = useState<AuthSessionUser>({
-    isAuthenticated: false,
-    isAdmin: false,
-    role: 'guest',
-    email: null,
-    name: null,
-    provider: 'guest',
-    authMethod: 'guest',
+  // Strictly isolated auth sessions per surface (`studio` vs `photo`) so signing into one never auto-logs in the other
+  const [authUsersBySurface, setAuthUsersBySurface] = useState<Record<AuthSurfaceScope, AuthSessionUser>>({
+    studio: GUEST_AUTH_USER,
+    photo: GUEST_AUTH_USER,
   });
   const [byosProfiles, setByosProfiles] = useState<ConnectedByosProfile[]>(() => loadSavedByosProfiles());
   const [byosModalOpen, setByosModalOpen] = useState(false);
@@ -72,6 +81,9 @@ export default function App() {
     () => resolveStudioRoute({ hostname, pathname, presetHint }),
     [hostname, pathname, presetHint]
   );
+
+  const activeAuthSurface: AuthSurfaceScope = route.surface === 'photo' ? 'photo' : 'studio';
+  const authUser = authUsersBySurface[activeAuthSurface];
 
   const isNativePhotoHost =
     hostname.toLowerCase() === 'photo.vz.gay' ||
@@ -103,33 +115,48 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  // Akun VZ OIDC PKCE initialization
+  // Akun VZ OIDC PKCE + ES256 JWKS session restoration (strictly isolated per active surface)
   useEffect(() => {
     let active = true;
-    initVzAccountsClient()
+    initVzAccountsClient(undefined, activeAuthSurface)
       .then((res) => {
         if (!active) return;
         if (res.isAuthenticated && res.user) {
-          setAuthUser({
-            isAuthenticated: true,
-            isAdmin: false,
-            role: 'member',
-            sub: res.user.sub,
-            email: res.user.email || null,
-            name: res.user.name || res.user.email || 'Pengguna VZ',
-            provider: 'vzaccounts',
-            authMethod: 'userinfo',
-          });
+          setAuthUsersBySurface((prev) => ({
+            ...prev,
+            [activeAuthSurface]: {
+              isAuthenticated: true,
+              isAdmin: false,
+              role: 'member',
+              sub: res.user!.sub,
+              legacyAuth0Sub: res.user!.legacyAuth0Sub || null,
+              vzMail: res.user!.vzMail || res.user!.vz_mail || null,
+              username: res.user!.username || res.user!.preferred_username || null,
+              email: res.user!.email || null,
+              emailVerified: res.user!.email_verified !== false,
+              name: res.user!.name || res.user!.email || 'Pengguna Akun VZ',
+              provider: 'vzaccounts',
+              authMethod: 'jwks',
+            },
+          }));
         } else if (res.error && res.isCallbackError) {
           setAuthError(res.error);
           setAuthModalOpen(true);
         }
       })
       .catch(() => {});
+
+    const unsubscribe = subscribeAuthSyncEvents((msg) => {
+      if (msg.type === 'logout' && (!msg.surface || msg.surface === activeAuthSurface)) {
+        setAuthUsersBySurface((prev) => ({ ...prev, [activeAuthSurface]: GUEST_AUTH_USER }));
+      }
+    }, activeAuthSurface);
+
     return () => {
       active = false;
+      unsubscribe();
     };
-  }, []);
+  }, [activeAuthSurface]);
 
   const navigate = useCallback((nextPath: string) => {
     const clean = nextPath.startsWith('/') ? nextPath : `/${nextPath}`;
@@ -158,44 +185,61 @@ export default function App() {
 
   const handleSignIn = useCallback(async () => {
     setAuthError(null);
-    await loginWithVzAccountsRedirect({ screenHint: 'login', returnTo: pathname });
-  }, [pathname]);
+    await loginWithVzAccountsRedirect({
+      screenHint: 'login',
+      returnTo: pathname,
+      surface: activeAuthSurface,
+    });
+  }, [pathname, activeAuthSurface]);
 
   const handleSignUp = useCallback(async () => {
     setAuthError(null);
-    await loginWithVzAccountsRedirect({ screenHint: 'signup', returnTo: pathname });
-  }, [pathname]);
+    await loginWithVzAccountsRedirect({
+      screenHint: 'signup',
+      returnTo: pathname,
+      surface: activeAuthSurface,
+    });
+  }, [pathname, activeAuthSurface]);
 
   const handleSignOut = useCallback(async () => {
-    clearVolatileAuthSessionStorage();
-    setAuthUser({
-      isAuthenticated: false,
-      isAdmin: false,
-      role: 'guest',
-      email: null,
-      name: null,
-      provider: 'guest',
-      authMethod: 'guest',
-    });
+    clearVolatileAuthSessionStorage(activeAuthSurface);
+    setAuthUsersBySurface((prev) => ({
+      ...prev,
+      [activeAuthSurface]: GUEST_AUTH_USER,
+    }));
     setAuthModalOpen(false);
-    await logoutFromVzAccounts().catch(() => {});
-  }, []);
+    await logoutFromVzAccounts({ surface: activeAuthSurface }).catch(() => {});
+  }, [activeAuthSurface]);
 
   const handleActivatePreviewSession = useCallback(async () => {
-    setAuthUser({
-      isAuthenticated: true,
-      isAdmin: false,
-      role: 'member',
-      sub: 'preview-studio-user',
-      email: 'kreator@vz.gay',
-      name: 'Kreator VZ',
-      provider: 'vzaccounts',
-      authMethod: 'local-dev-fallback',
-    });
+    // Strictly localhost-dev only — NEVER permitted in production builds or on *.vz.gay!
+    if (!isLocalPreviewHostAllowed()) {
+      return;
+    }
+    setAuthUsersBySurface((prev) => ({
+      ...prev,
+      [activeAuthSurface]: {
+        isAuthenticated: true,
+        isAdmin: false,
+        role: 'member',
+        sub: `preview-${activeAuthSurface}-user`,
+        email: activeAuthSurface === 'photo' ? 'kurator@vz.gay' : 'kreator@vz.gay',
+        name: activeAuthSurface === 'photo' ? 'Kurator Foto (Lokal)' : 'Kreator Studio (Lokal)',
+        provider: 'vzaccounts',
+        authMethod: 'local-dev-fallback',
+      },
+    }));
     setAuthModalOpen(false);
-  }, []);
+  }, [activeAuthSurface]);
 
-  const vzConfig = useMemo(() => resolveVzAccountsConfig(), []);
+  const vzConfig = useMemo(
+    () =>
+      resolveVzAccountsConfig(
+        typeof window !== 'undefined' ? window.location.origin : undefined,
+        activeAuthSurface
+      ),
+    [activeAuthSurface]
+  );
   const displayName = authUser.name || authUser.email || (lang === 'id' ? 'Kreator VZ' : 'VZ Creator');
 
   // ── UI 2: Standalone VZ Photo (`photo.vz.gay/*` or `/photo/*`) ──────────────
@@ -283,6 +327,7 @@ export default function App() {
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
             onNavigate={navigate}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 
@@ -293,6 +338,7 @@ export default function App() {
             displayName={displayName}
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 
@@ -303,6 +349,7 @@ export default function App() {
             displayName={displayName}
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
+            onOpenAuth={() => setAuthModalOpen(true)}
           />
         )}
 

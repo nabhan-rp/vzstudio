@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Check,
   Cloud,
   Copy,
   Download,
   Film,
+  Lock,
   Music,
   Pause,
   Play,
@@ -15,7 +15,6 @@ import {
   Trash2,
   Type,
   Upload,
-  Users,
 } from 'lucide-react';
 import { STUDIO_MEDIA_ASSETS } from '../../data/studioCatalog';
 import type { Language } from '../../types/converter';
@@ -35,6 +34,14 @@ import {
   splitTimelineClipAtPlayhead,
 } from '../../utils/studioEngines';
 import { useStudioCollab } from '../../utils/useStudioCollab';
+import {
+  CollabAccessGateOverlay,
+  CollabCursorsOverlay,
+  CollabWorkspaceBar,
+} from '../collab/CollabWorkspaceBar';
+import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
+import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
 interface MultimediaStudioViewProps {
   projectSlug: string;
@@ -42,6 +49,7 @@ interface MultimediaStudioViewProps {
   displayName: string;
   byosProfiles: ConnectedByosProfile[];
   onOpenByos: () => void;
+  onOpenAuth?: () => void;
 }
 
 function formatTimecode(sec: number): string {
@@ -58,6 +66,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   displayName,
   byosProfiles,
   onOpenByos,
+  onOpenAuth,
 }) => {
   const isId = lang === 'id';
   const [project, setProject] = useState<MultimediaProjectState>(() =>
@@ -73,7 +82,8 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [recordingWebm, setRecordingWebm] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
-  const [copiedRoom, setCopiedRoom] = useState(false);
+  const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
   const [videoHandoff, setVideoHandoff] = useState<VzVideoHandoffResponse | null>(null);
   const [handoffStorage, setHandoffStorage] = useState<'r2-byos' | 'nostr-blossom' | 'ipfs' | 'odysee-lbry'>('r2-byos');
   const [handoffBusy, setHandoffBusy] = useState(false);
@@ -90,29 +100,76 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     [project.clips, selectedClipId]
   );
 
-  // Collab sync
+  // Collab sync (state + synchronized playhead transport)
   const handleRemoteState = useCallback((remote: Record<string, unknown>) => {
     if (remote && Array.isArray(remote.clips)) {
       setProject(remote as unknown as MultimediaProjectState);
     }
   }, []);
 
-  const { participants, broadcastState } = useStudioCollab<Record<string, unknown>>({
+  const handleRemoteTransport = useCallback((transport: CollabTransportSync) => {
+    if (transport.kind !== 'multimedia') return;
+    if (typeof transport.playheadSec === 'number') {
+      setPlayheadSec(Math.max(0, transport.playheadSec));
+    }
+    if (typeof transport.isPlaying === 'boolean') {
+      setIsPlaying(transport.isPlaying);
+    }
+  }, []);
+
+  const collab = useStudioCollab<Record<string, unknown>>({
     roomSlug: projectSlug,
     studioKind: 'multimedia',
     displayName,
     onRemoteState: handleRemoteState,
+    onRemoteTransport: handleRemoteTransport,
   });
 
   const commitProject = useCallback(
-    (updater: (prev: MultimediaProjectState) => MultimediaProjectState) => {
+    (updater: (prev: MultimediaProjectState) => MultimediaProjectState, targetClipId?: string | null) => {
+      if (!collab.canEdit) {
+        setStatusNotice(
+          isId
+            ? 'Mode lihat/komentar saja — Anda tidak memiliki izin menyunting timeline ini.'
+            : 'Read/comment only — you do not have permission to edit this timeline.'
+        );
+        return;
+      }
+      if (targetClipId) {
+        const peerLock = collab.isLockedByPeer(targetClipId);
+        if (peerLock) {
+          setStatusNotice(
+            isId
+              ? `Klip sedang disunting oleh ${peerLock.actorName}.`
+              : `Clip is currently locked by ${peerLock.actorName}.`
+          );
+          return;
+        }
+      }
       setProject((prev) => {
         const next = { ...updater(prev), updatedAt: new Date().toISOString() };
-        broadcastState(next as unknown as Record<string, unknown>);
+        collab.broadcastState(next as unknown as Record<string, unknown>, targetClipId || undefined);
         return next;
       });
     },
-    [broadcastState]
+    [collab, isId]
+  );
+
+  const selectClipWithLock = useCallback(
+    (clip: TimelineClip | null) => {
+      if (selectedClipId && (!clip || clip.id !== selectedClipId)) {
+        collab.releaseLock(selectedClipId);
+      }
+      if (!clip) {
+        setSelectedClipId(null);
+        return;
+      }
+      setSelectedClipId(clip.id);
+      if (collab.canEdit && !collab.isLockedByPeer(clip.id)) {
+        collab.acquireLock(clip.id, clip.name);
+      }
+    },
+    [collab, selectedClipId]
   );
 
   const canvasDims = useMemo(() => {
@@ -325,10 +382,13 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
 
   const updateSelectedClip = (patch: Partial<TimelineClip>) => {
     if (!selectedClipId) return;
-    commitProject((prev) => ({
-      ...prev,
-      clips: prev.clips.map((c) => (c.id === selectedClipId ? { ...c, ...patch } : c)),
-    }));
+    commitProject(
+      (prev) => ({
+        ...prev,
+        clips: prev.clips.map((c) => (c.id === selectedClipId ? { ...c, ...patch } : c)),
+      }),
+      selectedClipId
+    );
   };
 
   const handleExportWebmClip = async () => {
@@ -429,6 +489,22 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     { kind: 'audio', label: 'A1 · Audio', icon: Music },
   ];
 
+  const handleJumpToAnchor = useCallback((anchor: CollabCommentAnchor) => {
+    if (anchor.kind === 'multimedia') {
+      setIsPlaying(false);
+      setPlayheadSec(Math.max(0, anchor.timeSec || 0));
+      if (anchor.clipId) setSelectedClipId(anchor.clipId);
+    }
+  }, []);
+
+  if (collab.connectionState === 'denied' && !collab.access.allowed) {
+    return (
+      <div className="min-h-[calc(100vh-3.5rem)] flex items-center justify-center bg-slate-50 dark:bg-[#0B0D11] px-4">
+        <CollabAccessGateOverlay collab={collab} lang={lang} onOpenAuth={onOpenAuth} />
+      </div>
+    );
+  }
+
   return (
     <div className="min-h-[calc(100vh-3.5rem)] flex flex-col bg-slate-50 dark:bg-[#0B0D11]">
       {/* Studio Top Bar */}
@@ -438,12 +514,14 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
             aria-label={isId ? 'Judul proyek video' : 'Video project title'}
             type="text"
             value={project.title}
+            readOnly={!collab.canEdit}
             onChange={(e) => commitProject((prev) => ({ ...prev, title: e.target.value }))}
-            className="font-display font-semibold text-sm sm:text-base bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#2A303E] focus:border-[#2563EB] rounded-md px-2 py-1 text-slate-900 dark:text-white focus:outline-none max-w-[220px] sm:max-w-[300px]"
+            className="font-display font-semibold text-sm sm:text-base bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#2A303E] focus:border-[#2563EB] rounded-md px-2 py-1 text-slate-900 dark:text-white focus:outline-none max-w-[200px] sm:max-w-[260px]"
           />
           <select
             aria-label={isId ? 'Rasio layar video' : 'Video aspect ratio'}
             value={project.aspectRatio}
+            disabled={!collab.canEdit}
             onChange={(e) =>
               commitProject((prev) => ({
                 ...prev,
@@ -460,18 +538,13 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard?.writeText(window.location.href).catch(() => {});
-              setCopiedRoom(true);
-              setTimeout(() => setCopiedRoom(false), 2000);
-            }}
-            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-          >
-            {copiedRoom ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Users className="w-3.5 h-3.5 text-[#2563EB]" />}
-            <span>{copiedRoom ? (isId ? 'Tautan Disalin' : 'Copied') : `${participants.length || 1} ${isId ? 'Kolaborator' : 'Live'}`}</span>
-          </button>
+          <CollabWorkspaceBar
+            collab={collab}
+            kind="multimedia"
+            lang={lang}
+            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenCommentsDrawer={() => setCommentsDrawerOpen(true)}
+          />
 
           <button
             type="button"
@@ -484,8 +557,9 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
 
           <button
             type="button"
+            disabled={!collab.canExport}
             onClick={() => setExportModalOpen(true)}
-            className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="h-8 px-3.5 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span>{isId ? 'Ekspor Video' : 'Export Video'}</span>
@@ -495,7 +569,17 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
 
       {/* Upper Stage: Video Preview + Clip Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 border-b border-slate-200 dark:border-[#232732]">
-        <div className="lg:col-span-8 bg-[#090B10] p-4 sm:p-6 flex flex-col items-center justify-center gap-4">
+        <div
+          className="lg:col-span-8 bg-[#090B10] p-4 sm:p-6 flex flex-col items-center justify-center gap-4 relative"
+          onPointerMove={(e) => {
+            const rect = e.currentTarget.getBoundingClientRect();
+            const xPct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
+            const yPct = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 100;
+            collab.sendCursorMove(xPct, yPct, true, selectedClipId);
+          }}
+          onPointerLeave={() => collab.sendCursorMove(0, 0, false, selectedClipId)}
+        >
+          <CollabCursorsOverlay peers={collab.remotePeers} />
           <canvas
             ref={previewCanvasRef}
             data-testid="multimedia-preview-canvas"
@@ -510,6 +594,9 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                 onClick={() => {
                   setIsPlaying(false);
                   setPlayheadSec(0);
+                  if (collab.canSyncPlayback) {
+                    collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec: 0 });
+                  }
                 }}
                 aria-label={isId ? 'Ke awal timeline' : 'Jump to start'}
                 className="p-1.5 rounded-md hover:bg-slate-800 cursor-pointer"
@@ -518,7 +605,13 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setIsPlaying((p) => !p)}
+                onClick={() => {
+                  const nextPlay = !isPlaying;
+                  setIsPlaying(nextPlay);
+                  if (collab.canSyncPlayback) {
+                    collab.broadcastTransport({ kind: 'multimedia', isPlaying: nextPlay, playheadSec });
+                  }
+                }}
                 className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
               >
                 {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
@@ -742,8 +835,12 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
               step={0.05}
               value={playheadSec}
               onChange={(e) => {
+                const nextSec = Number(e.target.value);
                 setIsPlaying(false);
-                setPlayheadSec(Number(e.target.value));
+                setPlayheadSec(nextSec);
+                if (collab.canSyncPlayback) {
+                  collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec: nextSec });
+                }
               }}
               className="flex-1 accent-[#2563EB]"
             />
@@ -777,6 +874,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                     const leftPct = (clip.startSec / Math.max(1, totalDuration)) * 100;
                     const widthPct = Math.max(5, (clip.durationSec / Math.max(1, totalDuration)) * 100);
                     const isSel = clip.id === selectedClipId;
+                    const peerLock = collab.isLockedByPeer(clip.id);
                     const colorCls =
                       tr.kind === 'video'
                         ? 'bg-blue-600/90 text-white'
@@ -788,13 +886,23 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                       <button
                         key={clip.id}
                         type="button"
-                        onClick={() => setSelectedClipId(clip.id)}
+                        onClick={() => selectClipWithLock(clip)}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        className={`absolute top-1 bottom-1 rounded-md px-2 text-left text-[11px] font-medium truncate transition-shadow cursor-pointer ${colorCls} ${
-                          isSel ? 'ring-2 ring-sky-300 z-10' : 'opacity-90 hover:opacity-100'
+                        className={`absolute top-1 bottom-1 rounded-md px-2 text-left text-[11px] font-medium truncate transition-shadow cursor-pointer flex items-center gap-1 ${colorCls} ${
+                          peerLock
+                            ? 'ring-2 ring-amber-400 z-10'
+                            : isSel
+                              ? 'ring-2 ring-sky-300 z-10'
+                              : 'opacity-90 hover:opacity-100'
                         }`}
+                        title={
+                          peerLock
+                            ? `${clip.name} (${isId ? 'Dikunci oleh' : 'Locked by'} ${peerLock.actorName})`
+                            : clip.name
+                        }
                       >
-                        {clip.name}
+                        {peerLock && <Lock className="w-3 h-3 shrink-0 text-amber-200" />}
+                        <span className="truncate">{clip.name}</span>
                       </button>
                     );
                   })}
@@ -906,6 +1014,35 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Real-Time Collaboration Modals & Overlays */}
+      <CollabAccessGateOverlay collab={collab} lang={lang} onOpenAuth={onOpenAuth} />
+      <CollabShareAccessModal
+        isOpen={shareModalOpen}
+        onClose={() => setShareModalOpen(false)}
+        collab={collab}
+        kind="multimedia"
+        slug={projectSlug}
+        lang={lang}
+      />
+      <CollabCommentsDrawer
+        isOpen={commentsDrawerOpen}
+        onClose={() => setCommentsDrawerOpen(false)}
+        collab={collab}
+        lang={lang}
+        defaultAnchor={{
+          kind: 'multimedia',
+          timeSec: Number(playheadSec.toFixed(2)),
+          clipId: selectedClip?.id,
+          clipName: selectedClip?.name,
+        }}
+        anchorLabel={
+          selectedClip
+            ? `${formatTimecode(playheadSec)} · ${selectedClip.name}`
+            : `Timeline ${formatTimecode(playheadSec)}`
+        }
+        onJumpToAnchor={handleJumpToAnchor}
+      />
     </div>
   );
 };

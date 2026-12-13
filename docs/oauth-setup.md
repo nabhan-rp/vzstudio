@@ -42,34 +42,50 @@ Dokumen ini berisi panduan langkah demi langkah (*plug-and-play*) untuk mendafta
 
 ## 0. Setup SSO Akun VZ (`accounts.vz.gay`) & Integrasi `vzdashboard` (`myaccount.vz.gay`)
 
-### A. Daftarkan Client OIDC `vzstudio` di Database `vzaccounts`
-Buka Cloudflare Dashboard → **D1 SQL Database → `vzaccounts-db` → Console** (tanpa CLI lokal!), pastikan client `vzstudio` terdaftar pada tabel client OIDC `vzaccounts`:
+### A. Klien OIDC `vzstudio` (Sudah Terdaftar di `nabhan-rp/vzaccounts`)
+Berdasarkan kode sumber `nabhan-rp/vzaccounts/src/lib/authCore.ts` (`VZ_ECOSYSTEM_OAUTH_CLIENTS`), klien **`vzstudio`** sudah terdaftar resmi sebagai *first-party public PKCE `S256` client*:
 
 - **`client_id`**: `vzstudio`
-- **`client_name`**: `VZ Media Studio & VZ Photo`
 - **`client_type`**: `public` *(PKCE `S256`, tanpa client secret di browser)*
 - **`allowed_scopes`**: `["openid", "profile", "email"]`
 - **`redirect_uris`**:
   - `https://studio.vz.gay/auth/callback`
   - `https://photo.vz.gay/auth/callback`
   - `https://photos.vz.gay/auth/callback`
-  - `http://localhost:3000/auth/callback` *(khusus pengujian lokal)*
+  - `https://media.vz.gay/auth/callback`
+- **Algoritma JWKS**: `ES256` (`P-256`, endpoint `/.well-known/jwks.json`). Seluruh Worker produksi melakukan verifikasi tanda tangan kriptografis **ES256 JWKS nyata** (`allowLocalDevFallback: false` — tanpa mode mock/demo di produksi).
 
-### B. Verifikasi Service Binding & Secrets (Zero Error 1042)
-1. Seluruh 6 `wrangler.toml` sudah memasang Service Binding:
-   ```toml
-   [[services]]
-   binding = "VZACCOUNTS"
-   service = "vzaccounts"
-   ```
-   sehingga verifikasi JWKS (ES256) dan `/oauth/userinfo` berjalan langsung di jaringan internal Cloudflare tanpa latensi HTTP publik.
-2. Di **Cloudflare Dashboard GUI → Settings → Variables and Secrets (Secret)** pada worker `vzstudio`, `vzmedia`, dan `vzphotos`, pastikan **`INTERNAL_RPC_SECRET`** bernilai **sama persis** dengan `INTERNAL_RPC_SECRET` pada worker `vzaccounts` dan `vzdashboard`.
-3. Untuk mengintegrasikan ringkasan proyek VZ Media Studio & galeri VZ Photo ke **`myaccount.vz.gay` (`vzdashboard`)** secara *strictly read-only*, tambahkan Service Binding opsional di `vzdashboard/wrangler.toml` setelah `vzstudio` aktif:
-   ```toml
-   [[services]]
-   binding = "VZSTUDIO"
-   service = "vzstudio"
-   ```
+### B. Service Binding `VZACCOUNTS` & `VZDASHBOARD` (Anti Error 1042 Cloudflare)
+Cloudflare Workers memblokir `fetch()` publik antar-Worker pada zona yang sama (`*.vz.gay` → **Error 1042**) jika tidak memakai Service Binding. Seluruh 7 konfigurasi `wrangler.toml` di repositori ini sudah mengaktifkan `compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]` dan memasang **kedua** Service Binding secara eksplisit:
+```toml
+[[services]]
+binding = "VZACCOUNTS"
+service = "vzaccounts"
+
+[[services]]
+binding = "VZDASHBOARD"
+service = "vzdashboard"
+```
+- Pertukaran kode OAuth (`/oauth/token`), verifikasi JWKS (`/.well-known/jwks.json`), `/oauth/userinfo`, dan `/oauth/revoke` berjalan langsung lewat `env.VZACCOUNTS.fetch('https://vzaccounts.internal/...')` — **bebas Error 1042**.
+- Sinkronisasi profil/avatar (`/internal/v1/profile/public`) dan pencatatan aplikasi terhubung (`/internal/v1/connected-apps/record`) berjalan langsung lewat `env.VZDASHBOARD.fetch('https://vzdashboard.internal/...')` — **bebas Error 1042**.
+- Untuk menampilkan ringkasan proyek VZ Media Studio & galeri VZ Photo di `myaccount.vz.gay`, tambahkan Service Binding berikut pada `vzdashboard/wrangler.toml`:
+  ```toml
+  [[services]]
+  binding = "VZSTUDIO"
+  service = "vzstudio"
+
+  [[services]]
+  binding = "VZPHOTOS"
+  service = "vzphotos"
+  ```
+
+### C. Isolasi Cookie & Token Sesi Antara `studio.vz.gay` dan `photo.vz.gay` (Tanpa Auto-Login)
+Serupa pola isolasi `vzmail` vs `vzlinks`:
+- Cookie sesi **TIDAK PERNAH** memakai `Domain=.vz.gay` (selalu *host-only*, `Path=/; HttpOnly; Secure; SameSite=Lax`) dan dienkripsi AES-256-GCM dengan derivasi kunci terpisah per permukaan:
+  - **`studio.vz.gay` (`vzstudio`, `vzstudio-multimedia`, `vzstudio-design`, `vzstudio-mixer`)**: cookie **`vz_studio_session`** (`AUTH_SURFACE = "studio"`), PKCE cookie **`vz_studio_pkce`**, channel tab `vzstudio_auth_sync_v1`.
+  - **`photo.vz.gay` & `photos.vz.gay` (`vzphotos`)**: cookie **`vz_photo_session`** (`AUTH_SURFACE = "photo"`), PKCE cookie **`vz_photo_pkce`**, channel tab `vzphoto_auth_sync_v1`.
+- Masuk ke `studio.vz.gay` **tidak otomatis masuk** ke `photo.vz.gay` (dan sebaliknya), serta keluar dari `photo.vz.gay` hanya menghapus cookie `vz_photo_session` tanpa mengganggu sesi `studio.vz.gay`.
+- Pastikan **`SESSION_SECRET`** (acak 32+ byte) dan **`INTERNAL_RPC_SECRET`** (identik dengan `vzaccounts` & `vzdashboard`) sudah dipasang pada menu **Settings → Variables and Secrets (Secret)** di Cloudflare Dashboard GUI untuk semua worker terkait.
 
 ---
 

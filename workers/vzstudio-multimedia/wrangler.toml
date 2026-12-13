@@ -46,6 +46,10 @@ binding = "VZACCOUNTS"
 service = "vzaccounts"
 
 [[services]]
+binding = "VZDASHBOARD"
+service = "vzdashboard"
+
+[[services]]
 binding = "VZMEDIA"
 service = "vzmedia"
 
@@ -58,6 +62,11 @@ max_instances = 2
 
 [vars]
 APP_URL = "https://studio.vz.gay/multimedia"
+VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
+VZ_OIDC_CLIENT_ID = "vzstudio"
+VZ_MYACCOUNT_URL = "https://myaccount.vz.gay"
+AUTH_SURFACE = "studio"
+AUTH_COOKIE_NAME = "vz_studio_session"
 TEMP_RETENTION_SECONDS = "10800"
 R2_CDN_URL = "https://studio.vz.cdn.jajanserver.biz.id"
 FFMPEG_ROUTING_MODE = "auto_rotate_hybrid"

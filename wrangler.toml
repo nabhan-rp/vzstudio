@@ -82,10 +82,14 @@ new_sqlite_classes = ["StudioCollabRoomDO"]
 [triggers]
 crons = ["*/15 * * * *"]
 
-# ── Cross-Worker Service Bindings (Zero-Latency Internal RPC on *.vz.gay) ─────
+# ── Cross-Worker Service Bindings (Zero-Latency Internal RPC — prevents Error 1042) ─
 [[services]]
 binding = "VZACCOUNTS"
 service = "vzaccounts"
+
+[[services]]
+binding = "VZDASHBOARD"
+service = "vzdashboard"
 
 [[services]]
 binding = "VZMEDIA"
@@ -100,6 +104,8 @@ PHOTO_ORIGIN = "https://photo.vz.gay"
 VIDEO_ORIGIN = "https://video.vz.gay"
 VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
 VZ_OIDC_CLIENT_ID = "vzstudio"
+AUTH_SURFACE = "studio"
+AUTH_COOKIE_NAME = "vz_studio_session"
 VZ_MYACCOUNT_URL = "https://myaccount.vz.gay"
 DESK_ORIGIN = "https://desk.vz.gay"
 BUILDER_ORIGIN = "https://builder.vz.gay"

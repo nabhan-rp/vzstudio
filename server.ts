@@ -53,18 +53,33 @@ import {
   evictSessionCacheByBearer,
   extractVerifiedGuestSessionId,
   isAllowedVzOrigin,
+  parseCookieHeader,
+  PKCE_COOKIE_TTL_SECONDS,
   resolveEffectiveAuthHeader,
+  resolveSurfaceCookieName,
+  resolveSurfacePkceCookieName,
   revokeVzAccountsAccessToken,
   sanitizeR2ObjectKey,
   sealAuthSessionCookieValue,
+  sealPkceTransactionCookieValue,
   timingSafeStringEqual,
+  unsealPkceTransactionCookieValue,
   validateConfiguredMediaWorkerUrl,
   verifyAdminAccess,
   verifyHmacSha256Hex,
   verifyMutationCsrfGuard,
   verifyVzAccountsBearerToken,
+  type AuthSurfaceScope,
   type AuthVerifyOptions,
 } from './src/utils/vzAuthVerify';
+import {
+  buildVzAuthorizeUrl,
+  DEFAULT_VZ_MYACCOUNT_URL,
+  DEFAULT_VZ_OIDC_CLIENT_ID,
+  generatePkceCodeVerifier,
+  generateRandomBase64Url,
+  sanitizeSsoReturnTo,
+} from './src/utils/vzAccountsClient';
 import { APP_VERSION } from './src/data/i18n';
 import {
   buildHumansTxt,
@@ -294,12 +309,14 @@ function redactGuestJob(job: ServerConversionJob): ServerConversionJob {
 function resolveServerAuthOptions(): AuthVerifyOptions {
   return {
     accountsIssuer: process.env.VZ_ACCOUNTS_ISSUER || process.env.AUTH0_DOMAIN || DEFAULT_VZ_ACCOUNTS_ISSUER,
-    expectedAudience: process.env.VZ_OIDC_CLIENT_ID || process.env.AUTH0_AUDIENCE || undefined,
+    expectedAudience: process.env.VZ_OIDC_CLIENT_ID || process.env.AUTH0_AUDIENCE || DEFAULT_VZ_OIDC_CLIENT_ID,
     internalRpcSecret: process.env.INTERNAL_RPC_SECRET,
     adminEmails: getAdminEmailsConfig(),
     allowLocalDevFallback: !IS_PROD,
   };
 }
+
+const EPHEMERAL_DEV_SESSION_SECRET = crypto.randomBytes(32).toString('hex');
 
 function getServerGuestCookieSecret(): string {
   return (
@@ -308,8 +325,18 @@ function getServerGuestCookieSecret(): string {
     process.env.MEDIA_WORKER_SECRET ||
     process.env.INTERNAL_RPC_SECRET ||
     process.env.VZ_ECOSYSTEM_SHARED_SECRET ||
-    'vz-convert-internal-hmac-fallback-v1'
+    EPHEMERAL_DEV_SESSION_SECRET
   );
+}
+
+function resolveExpressAuthSurface(req: express.Request): AuthSurfaceScope {
+  const qSurface = String(req.query.surface || (req.body as { surface?: string } | undefined)?.surface || '')
+    .trim()
+    .toLowerCase();
+  if (qSurface === 'photo') return 'photo';
+  const host = String(req.hostname || '').toLowerCase();
+  if (host === 'photo.vz.gay' || host === 'photos.vz.gay') return 'photo';
+  return 'studio';
 }
 
 function isSecureExpressReq(req: express.Request): boolean {
@@ -319,12 +346,14 @@ function isSecureExpressReq(req: express.Request): boolean {
 }
 
 async function resolveExpressAuthHeader(
-  req: express.Request
+  req: express.Request,
+  cookieName?: string
 ): Promise<{ authHeader: string | null; source: 'header' | 'cookie' | 'none' }> {
   return resolveEffectiveAuthHeader(
     req.headers.authorization,
     req.headers.cookie,
-    getServerGuestCookieSecret()
+    getServerGuestCookieSecret(),
+    cookieName
   );
 }
 
@@ -919,14 +948,241 @@ async function startServer() {
     );
   });
 
-  // ── Akun VZ Session Check & Session Cache Eviction on Logout ──────────
+  // ── Akun VZ Surface-Isolated OIDC PKCE Login URL, Callback, Exchange, Session & Logout ──
+  app.get('/api/auth/login-url', async (req, res) => {
+    const surface = resolveExpressAuthSurface(req);
+    const cookieName = resolveSurfaceCookieName(surface);
+    const pkceCookieName = resolveSurfacePkceCookieName(surface);
+    const issuer = (process.env.VZ_ACCOUNTS_ISSUER || DEFAULT_VZ_ACCOUNTS_ISSUER).trim().replace(/\/+$/, '');
+    const clientId = (process.env.VZ_OIDC_CLIENT_ID || DEFAULT_VZ_OIDC_CLIENT_ID).trim() || DEFAULT_VZ_OIDC_CLIENT_ID;
+    const origin = `${isSecureExpressReq(req) ? 'https' : 'http'}://${req.get('host') || 'localhost:3000'}`;
+    const redirectUri = `${origin}/auth/callback`;
+    const screenHint = req.query.screen_hint === 'signup' ? 'signup' : 'login';
+    const returnTo = sanitizeSsoReturnTo(String(req.query.return_to || '/'), origin);
+
+    const state = generateRandomBase64Url(24);
+    const nonce = generateRandomBase64Url(24);
+    const codeVerifier = generatePkceCodeVerifier();
+    const txPayload = JSON.stringify({
+      state,
+      nonce,
+      codeVerifier,
+      redirectUri,
+      returnTo,
+      surface,
+      createdAt: Date.now(),
+    });
+
+    const sealedPkce = await sealPkceTransactionCookieValue(txPayload, getServerGuestCookieSecret(), surface);
+    if (sealedPkce) {
+      res.setHeader(
+        'Set-Cookie',
+        buildAuthSessionSetCookieHeader(sealedPkce, {
+          isSecure: isSecureExpressReq(req),
+          hostname: req.hostname,
+          maxAgeSeconds: PKCE_COOKIE_TTL_SECONDS,
+          cookieName: pkceCookieName,
+        })
+      );
+    }
+
+    const authorizeUrl = await buildVzAuthorizeUrl({
+      config: {
+        issuer,
+        domain: new URL(issuer).host,
+        clientId,
+        canonicalOrigin: origin,
+        redirectUri,
+        myAccountUrl: process.env.VZ_MYACCOUNT_URL || DEFAULT_VZ_MYACCOUNT_URL,
+        scope: 'openid profile email',
+        surface,
+        cookieName,
+      },
+      state,
+      nonce,
+      codeVerifier,
+      screenHint,
+    });
+
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ ok: true, authorizeUrl, surface, clientId });
+  });
+
+  app.get('/auth/callback', async (req, res, next) => {
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const oauthErr = typeof req.query.error === 'string' ? req.query.error : '';
+    if (!code && !state && !oauthErr) {
+      next();
+      return;
+    }
+
+    const origin = `${isSecureExpressReq(req) ? 'https' : 'http'}://${req.get('host') || 'localhost:3000'}`;
+    if (oauthErr) {
+      const desc = typeof req.query.error_description === 'string' ? req.query.error_description : oauthErr;
+      res.redirect(302, `/?auth_error=${encodeURIComponent(desc.slice(0, 180))}`);
+      return;
+    }
+
+    const secret = getServerGuestCookieSecret();
+    const cookies = parseCookieHeader(req.headers.cookie);
+    interface ExpressPkceTx {
+      state: string;
+      nonce: string;
+      codeVerifier: string;
+      redirectUri: string;
+      returnTo: string;
+      surface: AuthSurfaceScope;
+      createdAt: number;
+    }
+
+    let matchedTx: ExpressPkceTx | null = null;
+
+    for (const candidateSurface of ['studio', 'photo'] as const) {
+      const pkceCookie = cookies[resolveSurfacePkceCookieName(candidateSurface)];
+      if (!pkceCookie) continue;
+      const decrypted = await unsealPkceTransactionCookieValue(pkceCookie, secret, candidateSurface);
+      if (!decrypted) continue;
+      try {
+        const parsed = JSON.parse(decrypted) as ExpressPkceTx | null;
+        if (parsed && parsed.state === state && Date.now() - parsed.createdAt <= PKCE_COOKIE_TTL_SECONDS * 1000) {
+          matchedTx = parsed;
+          break;
+        }
+      } catch {
+        // ignore invalid cookie
+      }
+    }
+
+    if (!matchedTx) {
+      res.redirect(302, '/?auth_error=Sesi%20callback%20Akun%20VZ%20sudah%20kedaluwarsa.');
+      return;
+    }
+
+    const issuer = (process.env.VZ_ACCOUNTS_ISSUER || DEFAULT_VZ_ACCOUNTS_ISSUER).trim().replace(/\/+$/, '');
+    const clientId = (process.env.VZ_OIDC_CLIENT_ID || DEFAULT_VZ_OIDC_CLIENT_ID).trim() || DEFAULT_VZ_OIDC_CLIENT_ID;
+    const tokenRes = await fetch(`${issuer}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code,
+        client_id: clientId,
+        redirect_uri: matchedTx.redirectUri,
+        code_verifier: matchedTx.codeVerifier,
+      }).toString(),
+    });
+    if (!tokenRes.ok) {
+      res.redirect(302, `/?auth_error=${encodeURIComponent(`Token exchange HTTP ${tokenRes.status}`)}`);
+      return;
+    }
+    const tokenData = (await tokenRes.json()) as { access_token?: string; id_token?: string };
+    const primaryToken = tokenData.access_token || tokenData.id_token;
+    if (!primaryToken) {
+      res.redirect(302, '/?auth_error=Token%20Akun%20VZ%20tidak%20lengkap.');
+      return;
+    }
+
+    const verified = await verifyVzAccountsBearerToken(`Bearer ${primaryToken}`, {
+      ...resolveServerAuthOptions(),
+      allowLocalDevFallback: false,
+    });
+    if (!verified.isAuthenticated) {
+      res.redirect(302, '/?auth_error=Verifikasi%20ES256%20JWKS%20gagal.');
+      return;
+    }
+
+    const cookieName = resolveSurfaceCookieName(matchedTx.surface);
+    const pkceCookieName = resolveSurfacePkceCookieName(matchedTx.surface);
+    const maxAgeSeconds = computeAuthCookieMaxAgeSeconds(primaryToken);
+    const sealed = await sealAuthSessionCookieValue(primaryToken, secret, cookieName);
+    const isSecure = isSecureExpressReq(req);
+    const setCookies: string[] = [
+      buildClearAuthSessionCookieHeader({ isSecure, hostname: req.hostname, cookieName: pkceCookieName }),
+    ];
+    if (sealed && maxAgeSeconds > 0) {
+      setCookies.push(
+        buildAuthSessionSetCookieHeader(sealed, {
+          isSecure,
+          hostname: req.hostname,
+          maxAgeSeconds,
+          cookieName,
+        })
+      );
+    }
+    res.setHeader('Set-Cookie', setCookies);
+    res.redirect(302, sanitizeSsoReturnTo(matchedTx.returnTo, origin));
+  });
+
+  app.post('/api/auth/exchange', async (req, res) => {
+    const surface = resolveExpressAuthSurface(req);
+    const cookieName = resolveSurfaceCookieName(surface);
+    const body = (req.body || {}) as {
+      code?: string;
+      codeVerifier?: string;
+      redirectUri?: string;
+    };
+    if (!body.code || !body.codeVerifier || !body.redirectUri) {
+      res.status(400).json({ ok: false, error: 'Parameter PKCE tidak lengkap.' });
+      return;
+    }
+    const issuer = (process.env.VZ_ACCOUNTS_ISSUER || DEFAULT_VZ_ACCOUNTS_ISSUER).trim().replace(/\/+$/, '');
+    const clientId = (process.env.VZ_OIDC_CLIENT_ID || DEFAULT_VZ_OIDC_CLIENT_ID).trim() || DEFAULT_VZ_OIDC_CLIENT_ID;
+    const tokenRes = await fetch(`${issuer}/oauth/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
+      body: new URLSearchParams({
+        grant_type: 'authorization_code',
+        code: body.code,
+        client_id: clientId,
+        redirect_uri: body.redirectUri,
+        code_verifier: body.codeVerifier,
+      }).toString(),
+    });
+    if (!tokenRes.ok) {
+      res.status(tokenRes.status).json({ ok: false, error: `Token exchange HTTP ${tokenRes.status}` });
+      return;
+    }
+    const tokenData = (await tokenRes.json()) as { access_token?: string; id_token?: string };
+    const primaryToken = tokenData.access_token || tokenData.id_token;
+    if (!primaryToken) {
+      res.status(502).json({ ok: false, error: 'Respons token tidak lengkap.' });
+      return;
+    }
+    const verified = await verifyVzAccountsBearerToken(`Bearer ${primaryToken}`, {
+      ...resolveServerAuthOptions(),
+      allowLocalDevFallback: false,
+    });
+    if (!verified.isAuthenticated || !verified.sub) {
+      res.status(401).json({ ok: false, error: 'Verifikasi ES256 JWKS gagal.' });
+      return;
+    }
+    const sealed = await sealAuthSessionCookieValue(primaryToken, getServerGuestCookieSecret(), cookieName);
+    const maxAgeSeconds = computeAuthCookieMaxAgeSeconds(primaryToken);
+    if (sealed && maxAgeSeconds > 0) {
+      res.setHeader(
+        'Set-Cookie',
+        buildAuthSessionSetCookieHeader(sealed, {
+          isSecure: isSecureExpressReq(req),
+          hostname: req.hostname,
+          maxAgeSeconds,
+          cookieName,
+        })
+      );
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({ ok: true, surface, cookieName, user: verified });
+  });
+
   app.get('/api/auth/session', async (req, res) => {
     const ip = req.ip || 'local';
     if (!checkRateLimit(`auth_session:${ip}`, 90, 60_000)) {
       res.status(429).json({ error: 'Terlalu banyak permintaan verifikasi sesi. Silakan tunggu sebentar.' });
       return;
     }
-    const resolvedAuth = await resolveExpressAuthHeader(req);
+    const surface = resolveExpressAuthSurface(req);
+    const cookieName = resolveSurfaceCookieName(surface);
+    const resolvedAuth = await resolveExpressAuthHeader(req, cookieName);
     const user = await verifyVzAccountsBearerToken(resolvedAuth.authHeader, resolveServerAuthOptions());
     const issuer = process.env.VZ_ACCOUNTS_ISSUER || DEFAULT_VZ_ACCOUNTS_ISSUER;
     let recoveredLegacyCount = 0;
@@ -940,7 +1196,8 @@ async function startServer() {
         if (maxAgeSeconds > 0) {
           const sealed = await sealAuthSessionCookieValue(
             resolvedAuth.authHeader,
-            getServerGuestCookieSecret()
+            getServerGuestCookieSecret(),
+            cookieName
           );
           if (sealed) {
             res.setHeader(
@@ -949,6 +1206,7 @@ async function startServer() {
                 isSecure: isSecureExpressReq(req),
                 hostname: req.hostname,
                 maxAgeSeconds,
+                cookieName,
               })
             );
           }
@@ -960,23 +1218,29 @@ async function startServer() {
         buildClearAuthSessionCookieHeader({
           isSecure: isSecureExpressReq(req),
           hostname: req.hostname,
+          cookieName,
         })
       );
     }
     res.setHeader('Cache-Control', 'private, no-store');
     res.json({
       ...user,
+      surface,
+      cookieName,
       recoveredLegacyCount,
       pendingGuestClaimCount: pendingGuestClaim.count,
       pendingGuestClaim,
       accountsIssuer: issuer,
-      oidcClientId: process.env.VZ_OIDC_CLIENT_ID || 'vzconvert',
+      oidcClientId: process.env.VZ_OIDC_CLIENT_ID || DEFAULT_VZ_OIDC_CLIENT_ID,
       ssoLoginUrl: `${issuer}/oauth/authorize`,
     });
   });
 
   app.post('/api/auth/logout', async (req, res) => {
-    const resolvedAuth = await resolveExpressAuthHeader(req);
+    const surface = resolveExpressAuthSurface(req);
+    const cookieName = resolveSurfaceCookieName(surface);
+    const pkceCookieName = resolveSurfacePkceCookieName(surface);
+    const resolvedAuth = await resolveExpressAuthHeader(req, cookieName);
     const [evicted, revoked] = await Promise.all([
       evictSessionCacheByBearer(resolvedAuth.authHeader),
       revokeVzAccountsAccessToken(resolvedAuth.authHeader, resolveServerAuthOptions()),
@@ -984,10 +1248,11 @@ async function startServer() {
     const isSecure = isSecureExpressReq(req);
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Set-Cookie', [
-      buildClearAuthSessionCookieHeader({ isSecure, hostname: req.hostname }),
+      buildClearAuthSessionCookieHeader({ isSecure, hostname: req.hostname, cookieName }),
+      buildClearAuthSessionCookieHeader({ isSecure, hostname: req.hostname, cookieName: pkceCookieName }),
       buildClearGuestSessionCookieHeader(isSecure),
     ]);
-    res.json({ ok: true, evicted, revoked });
+    res.json({ ok: true, surface, cookieName, evicted, revoked });
   });
 
   // ── Explicit Guest-to-Account History Claim / Discard ─────────────────
@@ -2760,7 +3025,10 @@ async function startServer() {
 
   // ── VZ Media Studio (studio.vz.gay · media.vz.gay · photo.vz.gay) APIs & WS Collab ──
   const httpServer = http.createServer(app);
-  mountStudioBackendAndWebSockets(app, httpServer);
+  mountStudioBackendAndWebSockets(app, httpServer, {
+    getSessionSecret: getServerGuestCookieSecret,
+    isProd: IS_PROD,
+  });
 
   // ── Vite Middleware (Dev) or Static Dist + Dynamic SEO (Prod) ──────────
   const resolveShareRouteStatus = (pathname: string): { status: number; titleOverride: string | null } => {
