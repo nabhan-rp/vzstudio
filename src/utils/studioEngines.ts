@@ -152,7 +152,93 @@ export function serializeDesignDocumentToSvg(doc: DesignDocumentState): string {
   ].join('\n');
 }
 
-// ── 2. Multimedia Timeline Pure Helpers ──────────────────────────────────────
+// ── 2. Multimedia Timeline Pure Helpers (Frame-Accurate NLE) ─────────────────
+
+export const STANDARD_MEDIA_FPS_RATES = [23.976, 24, 25, 29.97, 30, 50, 60] as const;
+
+/**
+ * Snaps a raw measured frame rate (e.g. from requestVideoFrameCallback) to the closest
+ * standard broadcast/cinema rate when within tolerance, or clamps to a safe integer 12..120.
+ */
+export function normalizeDetectedFps(rawFps: number): number {
+  if (!Number.isFinite(rawFps) || rawFps <= 0) return 30;
+  const clamped = Math.max(12, Math.min(120, rawFps));
+  const candidates: Array<{ rate: number; tolerance: number }> = [
+    { rate: 23.976, tolerance: 0.06 },
+    { rate: 24, tolerance: 0.45 },
+    { rate: 25, tolerance: 0.45 },
+    { rate: 29.97, tolerance: 0.08 },
+    { rate: 30, tolerance: 0.55 },
+    { rate: 50, tolerance: 0.8 },
+    { rate: 59.94, tolerance: 0.12 },
+    { rate: 60, tolerance: 1.0 },
+  ];
+  for (const c of candidates) {
+    if (Math.abs(clamped - c.rate) <= c.tolerance) {
+      return c.rate === 59.94 ? 60 : c.rate;
+    }
+  }
+  return Math.round(clamped);
+}
+
+/**
+ * Returns the nominal integer frame count per second used for timecode display (e.g. 23.976 -> 24, 29.97 -> 30).
+ */
+export function getNominalFrameBase(fps: number): number {
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  return Math.max(1, Math.min(120, Math.round(safeFps)));
+}
+
+/**
+ * Snaps a timeline timestamp in seconds to the nearest exact frame boundary for the active FPS.
+ */
+export function snapTimeToFrame(sec: number, fps = 30): number {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  const frameIndex = Math.round(safe * safeFps);
+  return Number((frameIndex / safeFps).toFixed(4));
+}
+
+/**
+ * Steps the playhead forward or backward by an exact number of frames.
+ */
+export function stepTimeByFrames(
+  sec: number,
+  deltaFrames: number,
+  fps = 30,
+  maxDuration = Number.POSITIVE_INFINITY
+): number {
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  const currentFrame = Math.round(Math.max(0, sec) * safeFps);
+  const nextFrame = Math.max(0, currentFrame + Math.trunc(deltaFrames));
+  const nextSec = Number((nextFrame / safeFps).toFixed(4));
+  return Number.isFinite(maxDuration) ? Math.min(maxDuration, nextSec) : nextSec;
+}
+
+/**
+ * Formats seconds as a frame-accurate timecode where the digits after the seconds dot
+ * represent the exact frame index (00 .. frameBase-1) based on the detected/selected media FPS.
+ * Example at 24 fps: `00:01.23` -> next frame is `00:02.00`.
+ * Example at 30 fps: `00:01.29` -> next frame is `00:02.00`.
+ */
+export function formatFrameTimecode(sec: number, fps = 30): string {
+  const safe = Math.max(0, Number.isFinite(sec) ? sec : 0);
+  const frameBase = getNominalFrameBase(fps);
+  const totalFrames = Math.round(safe * frameBase);
+  const frames = totalFrames % frameBase;
+  const totalSeconds = Math.floor(totalFrames / frameBase);
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const frameDigits = frameBase >= 100 ? 3 : 2;
+  const mmssff = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(frames).padStart(frameDigits, '0')}`;
+  return hours > 0 ? `${String(hours).padStart(2, '0')}:${mmssff}` : mmssff;
+}
+
+export function formatFpsLabel(fps: number): string {
+  if (!Number.isFinite(fps) || fps <= 0) return '30';
+  return Number.isInteger(fps) ? String(fps) : fps.toFixed(fps === 23.976 ? 3 : 2);
+}
 
 export function computeTimelineDurationSec(clips: TimelineClip[]): number {
   if (!clips.length) return 10;
@@ -161,44 +247,231 @@ export function computeTimelineDurationSec(clips: TimelineClip[]): number {
     const end = Math.max(0, c.startSec) + Math.max(0.2, c.durationSec);
     if (end > maxEnd) maxEnd = end;
   }
-  return Math.max(5, Number(maxEnd.toFixed(2)));
+  return Math.max(5, Number(maxEnd.toFixed(3)));
+}
+
+/**
+ * Resizes a timeline clip from its left (Trim In) or right (Trim Out) edge with frame snapping.
+ */
+export function resizeTimelineClipEdge(
+  clips: TimelineClip[],
+  clipId: string,
+  edge: 'left' | 'right',
+  targetTimeSec: number,
+  fps = 30
+): TimelineClip[] {
+  const idx = clips.findIndex((c) => c.id === clipId);
+  if (idx === -1) return clips;
+
+  const clip = clips[idx];
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  const minDur = Math.max(0.15, Number((2 / safeFps).toFixed(4)));
+  const snappedTarget = snapTimeToFrame(Math.max(0, targetTimeSec), safeFps);
+  const clipEnd = Number((clip.startSec + clip.durationSec).toFixed(4));
+
+  let nextClip: TimelineClip;
+  if (edge === 'left') {
+    const maxStart = Math.max(0, Number((clipEnd - minDur).toFixed(4)));
+    const nextStart = Math.max(0, Math.min(maxStart, snappedTarget));
+    const delta = nextStart - clip.startSec;
+    const nextDuration = Math.max(minDur, Number((clipEnd - nextStart).toFixed(4)));
+    const nextTrimIn = Math.max(0, Number((clip.trimInSec + delta * clip.speed).toFixed(4)));
+    nextClip = {
+      ...clip,
+      startSec: Number(nextStart.toFixed(4)),
+      durationSec: nextDuration,
+      trimInSec: nextTrimIn,
+      trimOutSec: Number((nextTrimIn + nextDuration * clip.speed).toFixed(4)),
+    };
+  } else {
+    const minEnd = Number((clip.startSec + minDur).toFixed(4));
+    const nextEnd = Math.max(minEnd, snappedTarget);
+    const nextDuration = Math.max(minDur, Number((nextEnd - clip.startSec).toFixed(4)));
+    nextClip = {
+      ...clip,
+      durationSec: nextDuration,
+      trimOutSec: Number((clip.trimInSec + nextDuration * clip.speed).toFixed(4)),
+    };
+  }
+
+  const next = [...clips];
+  next[idx] = nextClip;
+  return next;
+}
+
+/**
+ * Moves a clip horizontally along its timeline track with frame snapping.
+ */
+export function moveTimelineClip(
+  clips: TimelineClip[],
+  clipId: string,
+  newStartSec: number,
+  fps = 30
+): TimelineClip[] {
+  const idx = clips.findIndex((c) => c.id === clipId);
+  if (idx === -1) return clips;
+  const snappedStart = snapTimeToFrame(Math.max(0, newStartSec), fps);
+  const next = [...clips];
+  next[idx] = {
+    ...clips[idx],
+    startSec: snappedStart,
+  };
+  return next;
+}
+
+/**
+ * Trims (Potong Kiri / Potong Kanan) the selected clip directly to the playhead position.
+ */
+export function trimTimelineClipAtPlayhead(
+  clips: TimelineClip[],
+  clipId: string,
+  playheadSec: number,
+  side: 'left' | 'right',
+  fps = 30
+): TimelineClip[] {
+  const clip = clips.find((c) => c.id === clipId);
+  if (!clip) return clips;
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  const minDur = Math.max(0.15, Number((2 / safeFps).toFixed(4)));
+  const snapped = snapTimeToFrame(playheadSec, safeFps);
+  const clipEnd = clip.startSec + clip.durationSec;
+
+  if (side === 'left' && (snapped <= clip.startSec || snapped >= clipEnd - minDur)) {
+    return clips;
+  }
+  if (side === 'right' && (snapped >= clipEnd || snapped <= clip.startSec + minDur)) {
+    return clips;
+  }
+  return resizeTimelineClipEdge(clips, clipId, side, snapped, safeFps);
 }
 
 export function splitTimelineClipAtPlayhead(
   clips: TimelineClip[],
   clipId: string,
-  playheadSec: number
+  playheadSec: number,
+  fps = 30
 ): TimelineClip[] {
   const idx = clips.findIndex((c) => c.id === clipId);
   if (idx === -1) return clips;
   const clip = clips[idx];
-  const minPiece = 0.25;
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  const snappedPlayhead = snapTimeToFrame(playheadSec, safeFps);
+  const minPiece = Math.max(0.15, Number((2 / safeFps).toFixed(4)));
   const clipEnd = clip.startSec + clip.durationSec;
-  if (playheadSec <= clip.startSec + minPiece || playheadSec >= clipEnd - minPiece) {
+  if (snappedPlayhead <= clip.startSec + minPiece || snappedPlayhead >= clipEnd - minPiece) {
     return clips;
   }
 
-  const firstDuration = Number((playheadSec - clip.startSec).toFixed(3));
-  const secondDuration = Number((clipEnd - playheadSec).toFixed(3));
+  const firstDuration = Number((snappedPlayhead - clip.startSec).toFixed(4));
+  const secondDuration = Number((clipEnd - snappedPlayhead).toFixed(4));
+  const splitMediaOffset = Number((clip.trimInSec + firstDuration * clip.speed).toFixed(4));
 
   const firstPart: TimelineClip = {
     ...clip,
     durationSec: firstDuration,
-    trimOutSec: Number((clip.trimInSec + firstDuration * clip.speed).toFixed(3)),
+    trimOutSec: splitMediaOffset,
   };
 
   const secondPart: TimelineClip = {
     ...clip,
     id: `${clip.id}-b-${Math.random().toString(36).slice(2, 6)}`,
     name: `${clip.name} (2)`,
-    startSec: Number(playheadSec.toFixed(3)),
+    startSec: snappedPlayhead,
     durationSec: secondDuration,
-    trimInSec: Number((clip.trimInSec + firstDuration * clip.speed).toFixed(3)),
+    trimInSec: splitMediaOffset,
+    trimOutSec: Number((splitMediaOffset + secondDuration * clip.speed).toFixed(4)),
   };
 
   const next = [...clips];
   next.splice(idx, 1, firstPart, secondPart);
   return next;
+}
+
+/**
+ * Slices ALL unlocked clips across every track (Video, Overlay, Audio) intersected by the playhead.
+ */
+export function sliceAllTracksAtPlayhead(
+  clips: TimelineClip[],
+  playheadSec: number,
+  fps = 30,
+  lockedClipIds?: ReadonlySet<string>
+): { clips: TimelineClip[]; slicedCount: number } {
+  const safeFps = Number.isFinite(fps) && fps >= 1 ? fps : 30;
+  const snappedPlayhead = snapTimeToFrame(playheadSec, safeFps);
+  const minPiece = Math.max(0.15, Number((2 / safeFps).toFixed(4)));
+
+  const out: TimelineClip[] = [];
+  let slicedCount = 0;
+
+  for (const clip of clips) {
+    const clipEnd = clip.startSec + clip.durationSec;
+    const isLocked = lockedClipIds?.has(clip.id) ?? false;
+    if (
+      !isLocked &&
+      snappedPlayhead > clip.startSec + minPiece &&
+      snappedPlayhead < clipEnd - minPiece
+    ) {
+      const firstDuration = Number((snappedPlayhead - clip.startSec).toFixed(4));
+      const secondDuration = Number((clipEnd - snappedPlayhead).toFixed(4));
+      const splitMediaOffset = Number((clip.trimInSec + firstDuration * clip.speed).toFixed(4));
+
+      out.push({
+        ...clip,
+        durationSec: firstDuration,
+        trimOutSec: splitMediaOffset,
+      });
+      out.push({
+        ...clip,
+        id: `${clip.id}-s-${Math.random().toString(36).slice(2, 6)}`,
+        name: `${clip.name} (2)`,
+        startSec: snappedPlayhead,
+        durationSec: secondDuration,
+        trimInSec: splitMediaOffset,
+        trimOutSec: Number((splitMediaOffset + secondDuration * clip.speed).toFixed(4)),
+      });
+      slicedCount += 1;
+    } else {
+      out.push(clip);
+    }
+  }
+
+  return { clips: out, slicedCount };
+}
+
+/**
+ * Duplicates a timeline clip and places the clone cleanly after the original clip
+ * (or at the end of that track if placing immediately after would overlap another clip).
+ */
+export function duplicateTimelineClip(
+  clips: TimelineClip[],
+  clipId: string,
+  fps = 30
+): { clips: TimelineClip[]; duplicatedClip: TimelineClip | null } {
+  const idx = clips.findIndex((c) => c.id === clipId);
+  if (idx === -1) return { clips, duplicatedClip: null };
+
+  const source = clips[idx];
+  const candidateStart = snapTimeToFrame(source.startSec + source.durationSec, fps);
+  const candidateEnd = candidateStart + source.durationSec;
+
+  const sameTrack = clips.filter((c) => c.track === source.track);
+  const overlapsExisting = sameTrack.some(
+    (c) => c.id !== source.id && candidateStart < c.startSec + c.durationSec - 0.01 && candidateEnd > c.startSec + 0.01
+  );
+
+  const trackTail = sameTrack.reduce((max, c) => Math.max(max, c.startSec + c.durationSec), 0);
+  const nextStart = overlapsExisting ? snapTimeToFrame(trackTail, fps) : candidateStart;
+
+  const clone: TimelineClip = {
+    ...source,
+    id: `${source.id}-dup-${Math.random().toString(36).slice(2, 6)}`,
+    name: source.name.endsWith(' (Salinan)') ? source.name : `${source.name} (Salinan)`,
+    startSec: nextStart,
+  };
+
+  const next = [...clips];
+  next.splice(idx + 1, 0, clone);
+  return { clips: next, duplicatedClip: clone };
 }
 
 export function getActiveClipsAtTime(

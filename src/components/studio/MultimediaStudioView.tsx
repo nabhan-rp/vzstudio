@@ -1,9 +1,13 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ChevronLeft,
+  ChevronRight,
   Cloud,
   Copy,
+  CopyPlus,
   Download,
   Film,
+  Layers,
   Lock,
   Music,
   Pause,
@@ -12,6 +16,7 @@ import {
   Scissors,
   Send,
   SkipBack,
+  SplitSquareHorizontal,
   Trash2,
   Type,
   Upload,
@@ -27,12 +32,24 @@ import type {
 } from '../../types/studio';
 import { buildPortableVzStudioBundle } from '../../utils/byosStorageEngine';
 import { triggerBlobDownload } from '../../utils/browserMediaEngine';
+import { inspectImportedMediaFile } from '../../utils/mediaFpsDetector';
 import {
   computeTimelineDurationSec,
   createStarterMultimediaProject,
+  duplicateTimelineClip,
+  formatFpsLabel,
+  formatFrameTimecode,
   getActiveClipsAtTime,
+  moveTimelineClip,
+  resizeTimelineClipEdge,
+  sliceAllTracksAtPlayhead,
+  snapTimeToFrame,
   splitTimelineClipAtPlayhead,
+  STANDARD_MEDIA_FPS_RATES,
+  stepTimeByFrames,
+  trimTimelineClipAtPlayhead,
 } from '../../utils/studioEngines';
+import { useStudioCloudAutosave } from '../../utils/useStudioCloudAutosave';
 import { useStudioCollab } from '../../utils/useStudioCollab';
 import {
   CollabAccessGateOverlay,
@@ -41,6 +58,7 @@ import {
 } from '../collab/CollabWorkspaceBar';
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
 import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
 interface MultimediaStudioViewProps {
@@ -52,12 +70,17 @@ interface MultimediaStudioViewProps {
   onOpenAuth?: () => void;
 }
 
-function formatTimecode(sec: number): string {
-  const safe = Math.max(0, sec);
-  const m = Math.floor(safe / 60);
-  const s = Math.floor(safe % 60);
-  const f = Math.floor((safe - Math.floor(safe)) * 30);
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(f).padStart(2, '0')}`;
+interface TimelineDragSession {
+  mode: 'move' | 'resize-left' | 'resize-right';
+  clipId: string;
+  pointerId: number;
+  startClientX: number;
+  trackWidthPx: number;
+  baseTimelineDuration: number;
+  initialClips: TimelineClip[];
+  initialStartSec: number;
+  initialDurationSec: number;
+  hasMoved: boolean;
 }
 
 export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
@@ -87,14 +110,30 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   const [videoHandoff, setVideoHandoff] = useState<VzVideoHandoffResponse | null>(null);
   const [handoffStorage, setHandoffStorage] = useState<'r2-byos' | 'nostr-blossom' | 'ipfs' | 'odysee-lbry'>('r2-byos');
   const [handoffBusy, setHandoffBusy] = useState(false);
+  const [activeDragHud, setActiveDragHud] = useState<{
+    clipName: string;
+    mode: TimelineDragSession['mode'];
+    startSec: number;
+    durationSec: number;
+  } | null>(null);
 
   const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const imageCacheRef = useRef<Map<string, HTMLImageElement>>(new Map());
+  const videoCacheRef = useRef<Map<string, HTMLVideoElement>>(new Map());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const rulerTrackRef = useRef<HTMLDivElement | null>(null);
+  const dragSessionRef = useRef<TimelineDragSession | null>(null);
+  const scrubbingRulerRef = useRef<boolean>(false);
   const playStartWallRef = useRef<number>(0);
   const playStartOffsetRef = useRef<number>(0);
+  const projectRef = useRef<MultimediaProjectState>(project);
+  projectRef.current = project;
 
+  const activeFps = Number.isFinite(project.fps) && project.fps >= 1 ? project.fps : 30;
   const totalDuration = useMemo(() => computeTimelineDurationSec(project.clips), [project.clips]);
+  // Give a slight breathing margin on the right when dragging/extending clips
+  const timelineSpanSec = useMemo(() => Math.max(totalDuration, 12), [totalDuration]);
+
   const selectedClip = useMemo(
     () => project.clips.find((c) => c.id === selectedClipId) || null,
     [project.clips, selectedClipId]
@@ -123,6 +162,48 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     displayName,
     onRemoteState: handleRemoteState,
     onRemoteTransport: handleRemoteTransport,
+  });
+
+  // VZ Desk-style Cloud `.vzstudio` Autosave & Snapshot History
+  const handleHydrateFromCloud = useCallback(
+    (
+      restored: Record<string, unknown>,
+      meta: { source: 'cloud' | 'local-draft' | 'revision'; revision: number }
+    ) => {
+      if (restored && Array.isArray(restored.clips)) {
+        const nextProj = restored as unknown as MultimediaProjectState;
+        setProject(nextProj);
+        if (nextProj.clips.length > 0) {
+          setSelectedClipId((cur) =>
+            cur && nextProj.clips.some((c) => c.id === cur) ? cur : nextProj.clips[0].id
+          );
+        }
+        if (meta.source === 'revision') {
+          setStatusNotice(
+            isId
+              ? `Timeline dipulihkan ke versi cloud v${meta.revision}.`
+              : `Timeline restored to cloud version v${meta.revision}.`
+          );
+        } else if (meta.source === 'local-draft') {
+          setStatusNotice(
+            isId
+              ? 'Draf lokal terbaru dipulihkan otomatis dan siap disinkronkan ke cloud.'
+              : 'Latest local draft recovered automatically and queued for cloud sync.'
+          );
+        }
+      }
+    },
+    [isId]
+  );
+
+  const autosave = useStudioCloudAutosave<Record<string, unknown>>({
+    studioKind: 'multimedia',
+    projectSlug,
+    title: project.title,
+    state: project as unknown as Record<string, unknown>,
+    canEdit: collab.canEdit,
+    actorName: displayName || 'Kreator VZ',
+    onHydrateState: handleHydrateFromCloud,
   });
 
   const commitProject = useCallback(
@@ -172,6 +253,30 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     [collab, selectedClipId]
   );
 
+  const seekPlayhead = useCallback(
+    (nextRawSec: number, syncCollab = true) => {
+      const snapped = snapTimeToFrame(Math.max(0, Math.min(totalDuration, nextRawSec)), activeFps);
+      setIsPlaying(false);
+      setPlayheadSec(snapped);
+      if (syncCollab && collab.canSyncPlayback) {
+        collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec: snapped });
+      }
+    },
+    [activeFps, collab, totalDuration]
+  );
+
+  const stepPlayheadFrame = useCallback(
+    (deltaFrames: number) => {
+      const next = stepTimeByFrames(playheadSec, deltaFrames, activeFps, totalDuration);
+      setIsPlaying(false);
+      setPlayheadSec(next);
+      if (collab.canSyncPlayback) {
+        collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec: next });
+      }
+    },
+    [activeFps, collab, playheadSec, totalDuration]
+  );
+
   const canvasDims = useMemo(() => {
     switch (project.aspectRatio) {
       case '9:16':
@@ -185,7 +290,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     }
   }, [project.aspectRatio]);
 
-  // Draw active video & overlay clips at exact playhead time
+  // Draw active video (real <video> or <img>) & overlay clips at exact playhead time
   const drawFrameAt = useCallback(
     (timeSec: number) => {
       const canvas = previewCanvasRef.current;
@@ -221,34 +326,64 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         else if (video.colorGrade === 'mono') filterCss = 'grayscale(100%) contrast(120%)';
         else if (video.colorGrade === 'vivid') filterCss = 'contrast(115%) saturate(135%)';
 
-        const cached = imageCacheRef.current.get(video.mediaUrl);
-        if (cached && cached.complete && cached.naturalWidth > 0) {
+        const drawVisualSource = (srcEl: HTMLImageElement | HTMLVideoElement, srcW: number, srcH: number) => {
           ctx.save();
           ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
           ctx.filter = filterCss;
-          const imgRatio = cached.naturalWidth / cached.naturalHeight;
+          const mediaRatio = srcW / Math.max(1, srcH);
           const stageRatio = canvas.width / canvas.height;
           let drawW = canvas.width * zoomScale;
           let drawH = canvas.height * zoomScale;
-          if (imgRatio > stageRatio) {
-            drawW = drawH * imgRatio;
+          if (mediaRatio > stageRatio) {
+            drawW = drawH * mediaRatio;
           } else {
-            drawH = drawW / imgRatio;
+            drawH = drawW / mediaRatio;
           }
           const dx = (canvas.width - drawW) / 2 + slideOffsetX;
           const dy = (canvas.height - drawH) / 2;
-          ctx.drawImage(cached, dx, dy, drawW, drawH);
+          ctx.drawImage(srcEl, dx, dy, drawW, drawH);
           ctx.restore();
+        };
+
+        if (video.mediaKind === 'video') {
+          let vidEl = videoCacheRef.current.get(video.mediaUrl);
+          if (!vidEl) {
+            vidEl = document.createElement('video');
+            vidEl.muted = true;
+            vidEl.playsInline = true;
+            vidEl.preload = 'auto';
+            vidEl.crossOrigin = 'anonymous';
+            vidEl.src = video.mediaUrl;
+            vidEl.onloadeddata = () => drawFrameAt(timeSec);
+            vidEl.onseeked = () => drawFrameAt(timeSec);
+            videoCacheRef.current.set(video.mediaUrl, vidEl);
+          }
+          const targetMediaSec = Math.max(0, video.trimInSec + elapsed * video.speed);
+          if (vidEl.readyState >= 2 && vidEl.videoWidth > 0) {
+            if (Math.abs(vidEl.currentTime - targetMediaSec) > 0.08 && !vidEl.seeking) {
+              try {
+                vidEl.currentTime = Math.min(vidEl.duration || targetMediaSec, targetMediaSec);
+              } catch {
+                // ignore seek error
+              }
+            }
+            drawVisualSource(vidEl, vidEl.videoWidth, vidEl.videoHeight);
+          }
         } else {
-          const img = new Image();
-          img.crossOrigin = 'anonymous';
-          img.referrerPolicy = 'no-referrer';
-          img.onload = () => {
-            imageCacheRef.current.set(video.mediaUrl!, img);
-            drawFrameAt(timeSec);
-          };
-          img.src = video.mediaUrl;
-          imageCacheRef.current.set(video.mediaUrl, img);
+          const cached = imageCacheRef.current.get(video.mediaUrl);
+          if (cached && cached.complete && cached.naturalWidth > 0) {
+            drawVisualSource(cached, cached.naturalWidth, cached.naturalHeight);
+          } else {
+            const img = new Image();
+            img.crossOrigin = 'anonymous';
+            img.referrerPolicy = 'no-referrer';
+            img.onload = () => {
+              imageCacheRef.current.set(video.mediaUrl!, img);
+              drawFrameAt(timeSec);
+            };
+            img.src = video.mediaUrl;
+            imageCacheRef.current.set(video.mediaUrl, img);
+          }
         }
       }
 
@@ -313,29 +448,322 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     return () => cancelAnimationFrame(rafId);
   }, [isPlaying, totalDuration]);
 
-  const handleSplitSelected = () => {
-    if (!selectedClipId) return;
+  // ── NLE Editing Operations ──────────────────────────────────────────────────
+
+  const handleTrimClipAtPlayhead = useCallback(
+    (side: 'left' | 'right') => {
+      if (!selectedClipId) {
+        setStatusNotice(isId ? 'Pilih klip di timeline terlebih dahulu.' : 'Select a clip on the timeline first.');
+        return;
+      }
+      const nextClips = trimTimelineClipAtPlayhead(
+        project.clips,
+        selectedClipId,
+        playheadSec,
+        side,
+        activeFps
+      );
+      if (nextClips === project.clips) {
+        setStatusNotice(
+          isId
+            ? 'Pindahkan jarum playhead ke dalam rentang klip yang dipilih untuk memotong sisi tersebut.'
+            : 'Move the playhead inside the selected clip to trim that edge.'
+        );
+        return;
+      }
+      commitProject((prev) => ({ ...prev, clips: nextClips }), selectedClipId);
+      setStatusNotice(
+        side === 'left'
+          ? isId
+            ? `Awal klip dipotong ke ${formatFrameTimecode(playheadSec, activeFps)}.`
+            : `Trimmed clip start to ${formatFrameTimecode(playheadSec, activeFps)}.`
+          : isId
+            ? `Akhir klip dipotong ke ${formatFrameTimecode(playheadSec, activeFps)}.`
+            : `Trimmed clip end to ${formatFrameTimecode(playheadSec, activeFps)}.`
+      );
+    },
+    [activeFps, commitProject, isId, playheadSec, project.clips, selectedClipId]
+  );
+
+  const handleSplitSelected = useCallback(() => {
+    if (!selectedClipId) {
+      setStatusNotice(isId ? 'Pilih klip di timeline terlebih dahulu.' : 'Select a clip on the timeline first.');
+      return;
+    }
     const before = project.clips.length;
-    const nextClips = splitTimelineClipAtPlayhead(project.clips, selectedClipId, playheadSec);
+    const nextClips = splitTimelineClipAtPlayhead(project.clips, selectedClipId, playheadSec, activeFps);
     if (nextClips.length === before) {
       setStatusNotice(
         isId
-          ? 'Pindahkan jarum playhead ke bagian tengah klip yang dipilih untuk memotongnya.'
+          ? 'Pindahkan jarum playhead ke bagian tengah klip yang dipilih untuk melakukan split.'
           : 'Move the playhead inside the selected clip to split it.'
       );
       return;
     }
+    commitProject((prev) => ({ ...prev, clips: nextClips }), selectedClipId);
+    setStatusNotice(
+      isId
+        ? `Klip di-split pada ${formatFrameTimecode(playheadSec, activeFps)}.`
+        : `Clip split at ${formatFrameTimecode(playheadSec, activeFps)}.`
+    );
+  }, [activeFps, commitProject, isId, playheadSec, project.clips, selectedClipId]);
+
+  const handleSliceAllTracks = useCallback(() => {
+    const lockedIds = new Set<string>();
+    for (const c of project.clips) {
+      if (collab.isLockedByPeer(c.id)) lockedIds.add(c.id);
+    }
+    const { clips: nextClips, slicedCount } = sliceAllTracksAtPlayhead(
+      project.clips,
+      playheadSec,
+      activeFps,
+      lockedIds
+    );
+    if (slicedCount === 0) {
+      setStatusNotice(
+        isId
+          ? 'Tidak ada klip yang melintasi posisi playhead untuk di-slice.'
+          : 'No unlocked clips intersect the playhead to slice.'
+      );
+      return;
+    }
     commitProject((prev) => ({ ...prev, clips: nextClips }));
-    setStatusNotice(isId ? 'Klip berhasil dipotong di posisi playhead.' : 'Clip split at playhead.');
+    setStatusNotice(
+      isId
+        ? `${slicedCount} klip di semua track berhasil di-slice pada ${formatFrameTimecode(playheadSec, activeFps)}.`
+        : `Sliced ${slicedCount} clips across all tracks at ${formatFrameTimecode(playheadSec, activeFps)}.`
+    );
+  }, [activeFps, collab, commitProject, isId, playheadSec, project.clips]);
+
+  const handleDuplicateSelected = useCallback(() => {
+    if (!selectedClipId) {
+      setStatusNotice(isId ? 'Pilih klip yang ingin diduplikasi.' : 'Select a clip to duplicate.');
+      return;
+    }
+    const { clips: nextClips, duplicatedClip } = duplicateTimelineClip(
+      project.clips,
+      selectedClipId,
+      activeFps
+    );
+    if (!duplicatedClip) return;
+    commitProject((prev) => ({ ...prev, clips: nextClips }));
+    selectClipWithLock(duplicatedClip);
+    setStatusNotice(
+      isId
+        ? `Klip "${duplicatedClip.name}" berhasil diduplikasi.`
+        : `Duplicated clip "${duplicatedClip.name}".`
+    );
+  }, [activeFps, commitProject, isId, project.clips, selectClipWithLock, selectedClipId]);
+
+  // Keyboard shortcuts for NLE editing (when not typing inside an input/textarea)
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      if (ev.code === 'Space') {
+        ev.preventDefault();
+        setIsPlaying((prev) => {
+          const nextPlay = !prev;
+          if (collab.canSyncPlayback) {
+            collab.broadcastTransport({ kind: 'multimedia', isPlaying: nextPlay, playheadSec });
+          }
+          return nextPlay;
+        });
+      } else if (ev.key === ',' || ev.key === 'ArrowLeft') {
+        ev.preventDefault();
+        stepPlayheadFrame(-1);
+      } else if (ev.key === '.' || ev.key === 'ArrowRight') {
+        ev.preventDefault();
+        stepPlayheadFrame(1);
+      } else if (ev.key === '[' && !ev.ctrlKey && !ev.metaKey) {
+        ev.preventDefault();
+        handleTrimClipAtPlayhead('left');
+      } else if (ev.key === ']' && !ev.ctrlKey && !ev.metaKey) {
+        ev.preventDefault();
+        handleTrimClipAtPlayhead('right');
+      } else if (ev.key.toLowerCase() === 's' && ev.shiftKey && !ev.ctrlKey && !ev.metaKey) {
+        ev.preventDefault();
+        handleSliceAllTracks();
+      } else if (ev.key.toLowerCase() === 's' && !ev.ctrlKey && !ev.metaKey) {
+        ev.preventDefault();
+        handleSplitSelected();
+      } else if (ev.key.toLowerCase() === 'd' && (ev.ctrlKey || ev.metaKey)) {
+        ev.preventDefault();
+        handleDuplicateSelected();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    collab,
+    handleDuplicateSelected,
+    handleSliceAllTracks,
+    handleSplitSelected,
+    handleTrimClipAtPlayhead,
+    playheadSec,
+    stepPlayheadFrame,
+  ]);
+
+  // ── Direct Timeline Pointer Drag-to-Resize (Left / Right) & Drag-to-Move ───
+
+  const beginClipPointerInteraction = (
+    ev: React.PointerEvent<HTMLElement>,
+    clip: TimelineClip,
+    mode: TimelineDragSession['mode']
+  ) => {
+    ev.stopPropagation();
+    selectClipWithLock(clip);
+    if (!collab.canEdit) return;
+    const peerLock = collab.isLockedByPeer(clip.id);
+    if (peerLock) {
+      setStatusNotice(
+        isId
+          ? `Klip sedang disunting oleh ${peerLock.actorName}.`
+          : `Clip is currently locked by ${peerLock.actorName}.`
+      );
+      return;
+    }
+
+    const laneEl = ev.currentTarget.closest('[data-timeline-lane="true"]') as HTMLElement | null;
+    const trackWidthPx = Math.max(120, laneEl?.getBoundingClientRect().width || 600);
+
+    try {
+      ev.currentTarget.setPointerCapture(ev.pointerId);
+    } catch {
+      // fallback to window listeners
+    }
+
+    dragSessionRef.current = {
+      mode,
+      clipId: clip.id,
+      pointerId: ev.pointerId,
+      startClientX: ev.clientX,
+      trackWidthPx,
+      baseTimelineDuration: timelineSpanSec,
+      initialClips: projectRef.current.clips,
+      initialStartSec: clip.startSec,
+      initialDurationSec: clip.durationSec,
+      hasMoved: false,
+    };
+
+    setActiveDragHud({
+      clipName: clip.name,
+      mode,
+      startSec: clip.startSec,
+      durationSec: clip.durationSec,
+    });
   };
+
+  useEffect(() => {
+    const onPointerMove = (ev: PointerEvent) => {
+      // Handle interactive ruler scrubbing
+      if (scrubbingRulerRef.current && rulerTrackRef.current) {
+        const rect = rulerTrackRef.current.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (ev.clientX - rect.left) / Math.max(1, rect.width)));
+        const sec = snapTimeToFrame(ratio * timelineSpanSec, activeFps);
+        setIsPlaying(false);
+        setPlayheadSec(Math.min(totalDuration, sec));
+        return;
+      }
+
+      const session = dragSessionRef.current;
+      if (!session || ev.pointerId !== session.pointerId) return;
+
+      const deltaPx = ev.clientX - session.startClientX;
+      if (Math.abs(deltaPx) < 2 && !session.hasMoved) return;
+      session.hasMoved = true;
+
+      const deltaSec = (deltaPx / session.trackWidthPx) * session.baseTimelineDuration;
+      let nextClips: TimelineClip[];
+
+      if (session.mode === 'move') {
+        nextClips = moveTimelineClip(
+          session.initialClips,
+          session.clipId,
+          session.initialStartSec + deltaSec,
+          activeFps
+        );
+      } else if (session.mode === 'resize-left') {
+        nextClips = resizeTimelineClipEdge(
+          session.initialClips,
+          session.clipId,
+          'left',
+          session.initialStartSec + deltaSec,
+          activeFps
+        );
+      } else {
+        nextClips = resizeTimelineClipEdge(
+          session.initialClips,
+          session.clipId,
+          'right',
+          session.initialStartSec + session.initialDurationSec + deltaSec,
+          activeFps
+        );
+      }
+
+      const updated = nextClips.find((c) => c.id === session.clipId);
+      if (updated) {
+        setActiveDragHud({
+          clipName: updated.name,
+          mode: session.mode,
+          startSec: updated.startSec,
+          durationSec: updated.durationSec,
+        });
+      }
+
+      setProject((prev) => ({
+        ...prev,
+        clips: nextClips,
+        updatedAt: new Date().toISOString(),
+      }));
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (scrubbingRulerRef.current) {
+        scrubbingRulerRef.current = false;
+        if (collab.canSyncPlayback) {
+          collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec });
+        }
+      }
+
+      const session = dragSessionRef.current;
+      if (!session || ev.pointerId !== session.pointerId) return;
+      dragSessionRef.current = null;
+      setActiveDragHud(null);
+
+      if (session.hasMoved) {
+        const finalState = projectRef.current;
+        collab.broadcastState(finalState as unknown as Record<string, unknown>, session.clipId);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerUp);
+    return () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerUp);
+    };
+  }, [activeFps, collab, playheadSec, timelineSpanSec, totalDuration]);
 
   const handleAddTextOverlay = () => {
     const id = `clip-t-${Date.now().toString(36)}`;
+    const snappedStart = snapTimeToFrame(playheadSec, activeFps);
     const newClip: TimelineClip = {
       id,
       track: 'overlay',
       name: isId ? 'Teks Baru' : 'New Title',
-      startSec: Number(playheadSec.toFixed(2)),
+      startSec: snappedStart,
       durationSec: 3.0,
       trimInSec: 0,
       trimOutSec: 3.0,
@@ -353,31 +781,66 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     setSelectedClipId(id);
   };
 
-  const handleImportMediaFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleImportMediaFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     const url = URL.createObjectURL(file);
-    const isAudio = file.type.startsWith('audio/');
+    e.target.value = '';
+
+    setStatusNotice(
+      isId
+        ? `Menganalisis durasi & frame rate media "${file.name}"...`
+        : `Detecting duration & frame rate for "${file.name}"...`
+    );
+
+    const inspected = await inspectImportedMediaFile(file, url);
+    const isAudio = inspected.mediaKind === 'audio';
     const id = `clip-${Date.now().toString(36)}`;
+    const nextFps =
+      inspected.detectedFps && project.fpsMode !== 'manual' ? inspected.detectedFps : activeFps;
+
     const clip: TimelineClip = {
       id,
       track: isAudio ? 'audio' : 'video',
-      name: file.name.slice(0, 32),
-      startSec: isAudio ? 0 : totalDuration,
-      durationSec: 4.0,
+      name: file.name.slice(0, 34),
+      startSec: isAudio ? 0 : snapTimeToFrame(totalDuration, nextFps),
+      durationSec: snapTimeToFrame(inspected.durationSec, nextFps),
       trimInSec: 0,
-      trimOutSec: 4.0,
+      trimOutSec: inspected.durationSec,
+      sourceFps: inspected.detectedFps ?? undefined,
+      sourceDurationSec: inspected.durationSec,
       mediaUrl: url,
-      mediaKind: isAudio ? 'audio' : 'image',
+      mediaKind: inspected.mediaKind,
       opacity: 1,
       volume: 1,
       speed: 1,
       transition: 'fade',
       colorGrade: 'none',
     };
-    commitProject((prev) => ({ ...prev, clips: [...prev.clips, clip] }));
+
+    commitProject((prev) => ({
+      ...prev,
+      fps: inspected.detectedFps && prev.fpsMode !== 'manual' ? inspected.detectedFps : prev.fps,
+      fpsMode: inspected.detectedFps && prev.fpsMode !== 'manual' ? 'auto' : prev.fpsMode,
+      detectedFpsSource:
+        inspected.detectedFps && prev.fpsMode !== 'manual' ? file.name : prev.detectedFpsSource,
+      clips: [...prev.clips, clip],
+    }));
     setSelectedClipId(id);
-    e.target.value = '';
+
+    if (inspected.detectedFps) {
+      setStatusNotice(
+        isId
+          ? `Media diimpor · FPS terdeteksi otomatis: ${formatFpsLabel(inspected.detectedFps)} fps (${formatFrameTimecode(inspected.durationSec, inspected.detectedFps)}).`
+          : `Media imported · Auto-detected FPS: ${formatFpsLabel(inspected.detectedFps)} fps (${formatFrameTimecode(inspected.durationSec, inspected.detectedFps)}).`
+      );
+    } else {
+      setStatusNotice(
+        isId
+          ? `Media "${clip.name}" ditambahkan ke timeline (${formatFrameTimecode(clip.durationSec, nextFps)}).`
+          : `Added "${clip.name}" to timeline (${formatFrameTimecode(clip.durationSec, nextFps)}).`
+      );
+    }
   };
 
   const updateSelectedClip = (patch: Partial<TimelineClip>) => {
@@ -407,7 +870,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         return;
       }
 
-      const stream = canvas.captureStream(project.fps);
+      const stream = canvas.captureStream(Math.round(activeFps));
       const chunks: BlobPart[] = [];
       const recorder = new MediaRecorder(stream, {
         mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm',
@@ -465,8 +928,8 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         body: JSON.stringify({
           title: project.title,
           description: isId
-            ? `Video dari VZ Studio Multimedia (${project.aspectRatio}, ${project.fps} FPS).`
-            : `Video created in VZ Studio Multimedia (${project.aspectRatio}, ${project.fps} FPS).`,
+            ? `Video dari VZ Studio Multimedia (${project.aspectRatio}, ${formatFpsLabel(activeFps)} FPS).`
+            : `Video created in VZ Studio Multimedia (${project.aspectRatio}, ${formatFpsLabel(activeFps)} FPS).`,
           sourceProjectSlug: project.projectSlug,
           storageBackend: handoffStorage,
           aspectRatio: project.aspectRatio,
@@ -489,6 +952,25 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     { kind: 'audio', label: 'A1 · Audio', icon: Music },
   ];
 
+  // Generate ruler tick marks (every 1s or 2s depending on timeline span)
+  const rulerTicks = useMemo(() => {
+    const stepSec = timelineSpanSec > 30 ? 5 : timelineSpanSec > 16 ? 2 : 1;
+    const ticks: number[] = [];
+    for (let s = 0; s <= timelineSpanSec; s += stepSec) {
+      ticks.push(s);
+    }
+    return ticks;
+  }, [timelineSpanSec]);
+
+  const fpsOptions = useMemo(() => {
+    const base = [...STANDARD_MEDIA_FPS_RATES] as number[];
+    if (!base.some((rate) => Math.abs(rate - activeFps) < 0.01)) {
+      base.push(activeFps);
+      base.sort((a, b) => a - b);
+    }
+    return base;
+  }, [activeFps]);
+
   const handleJumpToAnchor = useCallback((anchor: CollabCommentAnchor) => {
     if (anchor.kind === 'multimedia') {
       setIsPlaying(false);
@@ -508,15 +990,15 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   return (
     <div className="min-h-[calc(100vh-3.5rem)] flex flex-col bg-slate-50 dark:bg-[#0B0D11]">
       {/* Studio Top Bar */}
-      <div className="border-b border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      <div className="border-b border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] px-3.5 py-2 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <input
             aria-label={isId ? 'Judul proyek video' : 'Video project title'}
             type="text"
             value={project.title}
             readOnly={!collab.canEdit}
             onChange={(e) => commitProject((prev) => ({ ...prev, title: e.target.value }))}
-            className="font-display font-semibold text-sm sm:text-base bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#2A303E] focus:border-[#2563EB] rounded-md px-2 py-1 text-slate-900 dark:text-white focus:outline-none max-w-[200px] sm:max-w-[260px]"
+            className="font-display font-semibold text-sm bg-transparent border border-transparent hover:border-slate-200 dark:hover:border-[#2A303E] focus:border-[#2563EB] rounded-md px-2 py-1 text-slate-900 dark:text-white focus:outline-none w-[150px] sm:w-[190px] truncate"
           />
           <select
             aria-label={isId ? 'Rasio layar video' : 'Video aspect ratio'}
@@ -528,16 +1010,58 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                 aspectRatio: e.target.value as MultimediaProjectState['aspectRatio'],
               }))
             }
-            className="h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs font-mono text-slate-700 dark:text-slate-200"
+            className="h-8 px-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs font-mono text-slate-700 dark:text-slate-200"
           >
             <option value="16:9">16:9</option>
             <option value="9:16">9:16</option>
             <option value="1:1">1:1</option>
             <option value="4:5">4:5</option>
           </select>
+
+          <select
+            aria-label={isId ? 'Frame rate timeline (FPS)' : 'Timeline frame rate (FPS)'}
+            data-testid="multimedia-fps-select"
+            value={activeFps}
+            disabled={!collab.canEdit}
+            onChange={(e) => {
+              const nextFps = Number(e.target.value);
+              if (!Number.isFinite(nextFps) || nextFps < 1) return;
+              commitProject((prev) => ({
+                ...prev,
+                fps: nextFps,
+                fpsMode: 'manual',
+              }));
+              setStatusNotice(
+                isId
+                  ? `Frame rate timeline diatur ke ${formatFpsLabel(nextFps)} fps.`
+                  : `Timeline frame rate set to ${formatFpsLabel(nextFps)} fps.`
+              );
+            }}
+            className="h-8 px-1.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200"
+            title={
+              project.detectedFpsSource
+                ? `${isId ? 'Terdeteksi otomatis dari' : 'Auto-detected from'}: ${project.detectedFpsSource}`
+                : isId
+                  ? 'Frame rate media (otomatis terdeteksi saat impor video)'
+                  : 'Media frame rate (auto-detected on video import)'
+            }
+          >
+            {fpsOptions.map((rate) => (
+              <option key={rate} value={rate}>
+                {formatFpsLabel(rate)} fps{project.fpsMode === 'auto' && Math.abs(rate - activeFps) < 0.01 ? ' · Auto' : ''}
+              </option>
+            ))}
+          </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <StudioAutosaveStatusControl
+            autosave={autosave}
+            lang={lang}
+            canEdit={collab.canEdit}
+            onDownloadVzStudio={handleDownloadBundle}
+          />
+
           <CollabWorkspaceBar
             collab={collab}
             kind="multimedia"
@@ -549,7 +1073,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
           <button
             type="button"
             onClick={onOpenByos}
-            className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Cloud className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>Cloud ({byosProfiles.length})</span>
@@ -559,10 +1083,10 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
             type="button"
             disabled={!collab.canExport}
             onClick={() => setExportModalOpen(true)}
-            className="h-8 px-3.5 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+            className="h-8 px-3 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-slate-800 dark:hover:bg-white disabled:opacity-50 text-white dark:text-slate-900 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            <span>{isId ? 'Ekspor Video' : 'Export Video'}</span>
+            <span>{isId ? 'Ekspor' : 'Export'}</span>
           </button>
         </div>
       </div>
@@ -570,7 +1094,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
       {/* Upper Stage: Video Preview + Clip Inspector */}
       <div className="grid grid-cols-1 lg:grid-cols-12 border-b border-slate-200 dark:border-[#232732]">
         <div
-          className="lg:col-span-8 bg-[#090B10] p-4 sm:p-6 flex flex-col items-center justify-center gap-4 relative"
+          className="lg:col-span-8 bg-[#090B10] p-4 sm:p-5 flex flex-col items-center justify-center gap-3.5 relative"
           onPointerMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const xPct = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 100;
@@ -583,82 +1107,167 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
           <canvas
             ref={previewCanvasRef}
             data-testid="multimedia-preview-canvas"
-            className="max-w-full max-h-[42vh] w-auto h-auto rounded-lg border border-slate-800 shadow-lg"
+            className="max-w-full max-h-[38vh] w-auto h-auto rounded-lg border border-slate-800 shadow-lg"
           />
 
-          {/* Transport Bar */}
-          <div className="w-full max-w-2xl flex flex-wrap items-center justify-between gap-3 bg-[#131722] border border-slate-800 rounded-xl px-3.5 py-2 text-xs text-slate-200">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setPlayheadSec(0);
-                  if (collab.canSyncPlayback) {
-                    collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec: 0 });
-                  }
-                }}
-                aria-label={isId ? 'Ke awal timeline' : 'Jump to start'}
-                className="p-1.5 rounded-md hover:bg-slate-800 cursor-pointer"
-              >
-                <SkipBack className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const nextPlay = !isPlaying;
-                  setIsPlaying(nextPlay);
-                  if (collab.canSyncPlayback) {
-                    collab.broadcastTransport({ kind: 'multimedia', isPlaying: nextPlay, playheadSec });
-                  }
-                }}
-                className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-              >
-                {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                <span>{isPlaying ? (isId ? 'Jeda' : 'Pause') : isId ? 'Putar' : 'Play'}</span>
-              </button>
-              <span className="font-mono tabular-nums text-slate-300 ml-1">
-                {formatTimecode(playheadSec)} / {formatTimecode(totalDuration)}
-              </span>
+          {/* Transport & NLE Editing Toolbar */}
+          <div className="w-full max-w-4xl flex flex-col gap-2 bg-[#131722] border border-slate-800 rounded-xl px-3.5 py-2.5 text-xs text-slate-200">
+            {/* Row 1: Transport + Frame-Accurate Timecode */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => seekPlayhead(0)}
+                  aria-label={isId ? 'Ke awal timeline' : 'Jump to start'}
+                  className="p-1.5 rounded-md hover:bg-slate-800 cursor-pointer"
+                >
+                  <SkipBack className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  data-testid="timeline-step-prev-frame"
+                  onClick={() => stepPlayheadFrame(-1)}
+                  aria-label={isId ? 'Mundur 1 frame' : 'Step back 1 frame'}
+                  title={isId ? 'Mundur 1 frame (,)' : 'Step back 1 frame (,)'}
+                  className="h-8 px-2 rounded-md border border-slate-700/80 hover:bg-slate-800 inline-flex items-center gap-0.5 font-mono text-[11px] cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  <span>1f</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextPlay = !isPlaying;
+                    setIsPlaying(nextPlay);
+                    if (collab.canSyncPlayback) {
+                      collab.broadcastTransport({ kind: 'multimedia', isPlaying: nextPlay, playheadSec });
+                    }
+                  }}
+                  className="h-8 px-3.5 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  <span>{isPlaying ? (isId ? 'Jeda' : 'Pause') : isId ? 'Putar' : 'Play'}</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="timeline-step-next-frame"
+                  onClick={() => stepPlayheadFrame(1)}
+                  aria-label={isId ? 'Maju 1 frame' : 'Step forward 1 frame'}
+                  title={isId ? 'Maju 1 frame (.)' : 'Step forward 1 frame (.)'}
+                  className="h-8 px-2 rounded-md border border-slate-700/80 hover:bg-slate-800 inline-flex items-center gap-0.5 font-mono text-[11px] cursor-pointer"
+                >
+                  <span>1f</span>
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+                <div className="ml-1.5 flex items-baseline gap-1.5">
+                  <span
+                    data-testid="multimedia-timecode"
+                    className="font-mono tabular-nums text-sm font-semibold text-white"
+                  >
+                    {formatFrameTimecode(playheadSec, activeFps)}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-400">
+                    / {formatFrameTimecode(totalDuration, activeFps)}
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-sky-400">
+                    @{formatFpsLabel(activeFps)}fps
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={handleAddTextOverlay}
+                  className="h-8 px-2.5 rounded-lg border border-slate-700 hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Judul' : 'Title'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="h-8 px-2.5 rounded-lg border border-slate-700 hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>{isId ? 'Impor Media' : 'Import'}</span>
+                </button>
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="image/*,video/*,audio/*"
+                  onChange={handleImportMediaFile}
+                  className="hidden"
+                />
+              </div>
             </div>
 
-            <div className="flex items-center gap-2">
+            {/* Row 2: NLE Cut / Trim / Split / Slice All / Duplicate Actions */}
+            <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/90">
               <button
                 type="button"
+                data-testid="timeline-trim-left"
+                disabled={!selectedClip || !collab.canEdit}
+                onClick={() => handleTrimClipAtPlayhead('left')}
+                title={isId ? 'Potong bagian kiri klip ke playhead ([)' : 'Trim clip start to playhead ([)'}
+                className="h-7 px-2.5 rounded-md border border-slate-700/90 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <ChevronRight className="w-3.5 h-3.5 text-amber-400" />
+                <span>{isId ? 'Potong Kiri' : 'Trim Start'}</span>
+              </button>
+
+              <button
+                type="button"
+                data-testid="timeline-split-clip"
+                disabled={!selectedClip || !collab.canEdit}
                 onClick={handleSplitSelected}
-                className="h-8 px-2.5 rounded-lg border border-slate-700 hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                title={isId ? 'Belah klip terpilih di playhead (S)' : 'Split selected clip at playhead (S)'}
+                className="h-7 px-2.5 rounded-md border border-slate-700/90 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
                 <Scissors className="w-3.5 h-3.5 text-sky-400" />
-                <span>{isId ? 'Potong Klip' : 'Split Clip'}</span>
+                <span>{isId ? 'Split Klip' : 'Split Clip'}</span>
               </button>
+
               <button
                 type="button"
-                onClick={handleAddTextOverlay}
-                className="h-8 px-2.5 rounded-lg border border-slate-700 hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                data-testid="timeline-slice-all"
+                disabled={!collab.canEdit}
+                onClick={handleSliceAllTracks}
+                title={isId ? 'Slice semua track di playhead (Shift+S)' : 'Slice all tracks at playhead (Shift+S)'}
+                className="h-7 px-2.5 rounded-md border border-slate-700/90 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <Plus className="w-3.5 h-3.5" />
-                <span>{isId ? 'Judul' : 'Title'}</span>
+                <SplitSquareHorizontal className="w-3.5 h-3.5 text-violet-400" />
+                <span>{isId ? 'Slice Semua' : 'Slice All'}</span>
               </button>
+
               <button
                 type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="h-8 px-2.5 rounded-lg border border-slate-700 hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                data-testid="timeline-trim-right"
+                disabled={!selectedClip || !collab.canEdit}
+                onClick={() => handleTrimClipAtPlayhead('right')}
+                title={isId ? 'Potong bagian kanan klip ke playhead (])' : 'Trim clip end to playhead (])'}
+                className="h-7 px-2.5 rounded-md border border-slate-700/90 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
               >
-                <Upload className="w-3.5 h-3.5" />
-                <span>{isId ? 'Impor Media' : 'Import'}</span>
+                <ChevronLeft className="w-3.5 h-3.5 text-amber-400" />
+                <span>{isId ? 'Potong Kanan' : 'Trim End'}</span>
               </button>
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept="image/*,video/*,audio/*"
-                onChange={handleImportMediaFile}
-                className="hidden"
-              />
+
+              <button
+                type="button"
+                data-testid="timeline-duplicate-clip"
+                disabled={!selectedClip || !collab.canEdit}
+                onClick={handleDuplicateSelected}
+                title={isId ? 'Duplikat klip terpilih (Ctrl+D)' : 'Duplicate selected clip (Ctrl+D)'}
+                className="h-7 px-2.5 rounded-md border border-slate-700/90 hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+              >
+                <CopyPlus className="w-3.5 h-3.5 text-emerald-400" />
+                <span>{isId ? 'Duplikat' : 'Duplicate'}</span>
+              </button>
             </div>
           </div>
 
           {statusNotice && (
-            <p role="status" className="text-xs text-sky-300 font-medium">
+            <p role="status" className="text-xs text-sky-300 font-medium text-center">
               {statusNotice}
             </p>
           )}
@@ -702,6 +1311,28 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                 />
               </div>
 
+              {/* Frame-Accurate Readout */}
+              <div className="grid grid-cols-3 gap-2 rounded-lg border border-slate-100 dark:border-[#1E232E] bg-slate-50/70 dark:bg-[#0E1117] p-2.5 text-[11px] font-mono tabular-nums">
+                <div>
+                  <span className="block text-[10px] font-sans text-slate-500">{isId ? 'Mulai' : 'In'}</span>
+                  <span className="text-slate-900 dark:text-slate-100 font-semibold">
+                    {formatFrameTimecode(selectedClip.startSec, activeFps)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-sans text-slate-500">{isId ? 'Akhir' : 'Out'}</span>
+                  <span className="text-slate-900 dark:text-slate-100 font-semibold">
+                    {formatFrameTimecode(selectedClip.startSec + selectedClip.durationSec, activeFps)}
+                  </span>
+                </div>
+                <div>
+                  <span className="block text-[10px] font-sans text-slate-500">{isId ? 'Durasi' : 'Dur'}</span>
+                  <span data-testid="inspector-clip-duration-tc" className="text-[#2563EB] dark:text-blue-400 font-semibold">
+                    {formatFrameTimecode(selectedClip.durationSec, activeFps)}
+                  </span>
+                </div>
+              </div>
+
               {selectedClip.track === 'overlay' && (
                 <div>
                   <label className="block text-xs text-slate-500 mb-1">
@@ -722,25 +1353,32 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                   <input
                     type="number"
                     min={0}
-                    step={0.1}
-                    value={selectedClip.startSec}
+                    step={Number((1 / activeFps).toFixed(3))}
+                    value={Number(selectedClip.startSec.toFixed(3))}
                     onChange={(e) =>
-                      updateSelectedClip({ startSec: Math.max(0, Number(e.target.value) || 0) })
+                      updateSelectedClip({
+                        startSec: snapTimeToFrame(Math.max(0, Number(e.target.value) || 0), activeFps),
+                      })
                     }
-                    className="mt-1 w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] font-mono text-xs text-slate-900 dark:text-white"
+                    className="mt-1 w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] font-mono tabular-nums text-xs text-slate-900 dark:text-white"
                   />
                 </label>
                 <label className="text-xs text-slate-500">
                   {isId ? 'Durasi (dtk)' : 'Duration (s)'}
                   <input
                     type="number"
-                    min={0.3}
-                    step={0.1}
-                    value={selectedClip.durationSec}
-                    onChange={(e) =>
-                      updateSelectedClip({ durationSec: Math.max(0.3, Number(e.target.value) || 1) })
-                    }
-                    className="mt-1 w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] font-mono text-xs text-slate-900 dark:text-white"
+                    data-testid="inspector-duration-input"
+                    min={0.15}
+                    step={Number((1 / activeFps).toFixed(3))}
+                    value={Number(selectedClip.durationSec.toFixed(3))}
+                    onChange={(e) => {
+                      const nextDur = Math.max(0.15, snapTimeToFrame(Number(e.target.value) || 1, activeFps));
+                      updateSelectedClip({
+                        durationSec: nextDur,
+                        trimOutSec: Number((selectedClip.trimInSec + nextDur * selectedClip.speed).toFixed(4)),
+                      });
+                    }}
+                    className="mt-1 w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] font-mono tabular-nums text-xs text-slate-900 dark:text-white"
                   />
                 </label>
               </div>
@@ -785,7 +1423,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
               )}
 
               <label className="block text-xs text-slate-500">
-                {isId ? 'Kecepatan:' : 'Speed:'} <span className="font-mono">{selectedClip.speed}×</span>
+                {isId ? 'Kecepatan:' : 'Speed:'} <span className="font-mono tabular-nums">{selectedClip.speed}×</span>
                 <input
                   type="range"
                   min={0.5}
@@ -799,7 +1437,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
 
               <label className="block text-xs text-slate-500">
                 {isId ? 'Opasitas:' : 'Opacity:'}{' '}
-                <span className="font-mono">{Math.round(selectedClip.opacity * 100)}%</span>
+                <span className="font-mono tabular-nums">{Math.round(selectedClip.opacity * 100)}%</span>
                 <input
                   type="range"
                   min={0.1}
@@ -810,100 +1448,228 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                   className="w-full accent-[#2563EB]"
                 />
               </label>
+
+              {selectedClip.sourceFps && (
+                <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {isId ? 'FPS sumber media:' : 'Source media FPS:'} {formatFpsLabel(selectedClip.sourceFps)} fps
+                </p>
+              )}
             </div>
           ) : (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              {isId ? 'Pilih salah satu klip di timeline bawah untuk menyunting propertinya.' : 'Select a clip on the timeline below to edit its properties.'}
+              {isId
+                ? 'Pilih klip di timeline atau tarik sisi kiri/kanan klip untuk mengubah durasi secara langsung.'
+                : 'Select a clip on the timeline or drag its left/right edges to resize directly.'}
             </p>
           )}
         </aside>
       </div>
 
       {/* Bottom Interactive Multi-Track Timeline */}
-      <section className="flex-1 bg-white dark:bg-[#11141B] p-4 space-y-3 overflow-x-auto">
-        <div className="flex items-center justify-between gap-4 min-w-[640px]">
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-            {isId ? 'Timeline Multi-Track' : 'Multi-Track Timeline'}
-          </span>
-          <div className="flex-1 max-w-2xl flex items-center gap-3">
-            <span className="text-[11px] font-mono text-slate-500 tabular-nums">00:00</span>
+      <section className="flex-1 bg-white dark:bg-[#11141B] p-4 space-y-2.5 overflow-x-auto select-none">
+        <div className="flex flex-wrap items-center justify-between gap-4 min-w-[680px]">
+          <div className="flex items-center gap-3">
+            <span className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
+              <Layers className="w-3.5 h-3.5 text-[#2563EB]" />
+              <span>{isId ? 'Timeline Multi-Track' : 'Multi-Track Timeline'}</span>
+            </span>
+            {activeDragHud ? (
+              <span
+                data-testid="timeline-drag-hud"
+                className="text-[11px] font-mono tabular-nums text-[#2563EB] dark:text-sky-300 font-semibold"
+              >
+                {activeDragHud.clipName}: {formatFrameTimecode(activeDragHud.startSec, activeFps)} →{' '}
+                {formatFrameTimecode(activeDragHud.startSec + activeDragHud.durationSec, activeFps)} (
+                {formatFrameTimecode(activeDragHud.durationSec, activeFps)})
+              </span>
+            ) : (
+              <span className="hidden md:inline text-[11px] text-slate-500 dark:text-slate-400">
+                {isId
+                  ? 'Tarik tepi kiri/kanan klip untuk resize · Geser klip untuk pindah posisi'
+                  : 'Drag left/right clip edges to resize · Drag clip body to reposition'}
+              </span>
+            )}
+          </div>
+
+          <div className="flex-1 max-w-md flex items-center gap-3">
+            <span className="text-[11px] font-mono text-slate-500 tabular-nums">
+              {formatFrameTimecode(0, activeFps)}
+            </span>
             <input
               aria-label={isId ? 'Geser playhead timeline' : 'Scrub timeline playhead'}
               type="range"
               min={0}
               max={totalDuration}
-              step={0.05}
+              step={Number((1 / activeFps).toFixed(4))}
               value={playheadSec}
-              onChange={(e) => {
-                const nextSec = Number(e.target.value);
-                setIsPlaying(false);
-                setPlayheadSec(nextSec);
-                if (collab.canSyncPlayback) {
-                  collab.broadcastTransport({ kind: 'multimedia', isPlaying: false, playheadSec: nextSec });
-                }
-              }}
+              onChange={(e) => seekPlayhead(Number(e.target.value))}
               className="flex-1 accent-[#2563EB]"
             />
             <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-              {formatTimecode(totalDuration)}
+              {formatFrameTimecode(totalDuration, activeFps)}
             </span>
           </div>
         </div>
 
-        <div className="space-y-2 min-w-[640px]">
+        {/* Interactive Click/Drag Frame Timecode Ruler */}
+        <div className="grid grid-cols-12 gap-2 items-center min-w-[680px]">
+          <div className="col-span-2 text-[10px] font-mono uppercase tracking-wider text-slate-400">
+            {formatFpsLabel(activeFps)} FPS
+          </div>
+          <div
+            ref={rulerTrackRef}
+            data-testid="timeline-ruler"
+            onPointerDown={(e) => {
+              scrubbingRulerRef.current = true;
+              const rect = e.currentTarget.getBoundingClientRect();
+              const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / Math.max(1, rect.width)));
+              seekPlayhead(ratio * timelineSpanSec, false);
+            }}
+            className="col-span-10 relative h-6 rounded-md bg-slate-50 dark:bg-[#151923] border border-slate-200 dark:border-[#232732] cursor-ew-resize overflow-hidden"
+          >
+            {rulerTicks.map((sec) => {
+              const leftPct = (sec / Math.max(1, timelineSpanSec)) * 100;
+              return (
+                <div
+                  key={sec}
+                  style={{ left: `${leftPct}%` }}
+                  className="absolute top-0 bottom-0 border-l border-slate-300 dark:border-slate-700/80 pl-1 flex items-center pointer-events-none"
+                >
+                  <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                    {formatFrameTimecode(sec, activeFps)}
+                  </span>
+                </div>
+              );
+            })}
+            {/* Playhead diamond indicator on ruler */}
+            <div
+              style={{ left: `${(playheadSec / Math.max(1, timelineSpanSec)) * 100}%` }}
+              className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[#2563EB] z-20"
+            >
+              <div className="w-2.5 h-2.5 -ml-[4px] bg-[#2563EB] rotate-45 -mt-1" />
+            </div>
+          </div>
+        </div>
+
+        {/* Multi-Track Lanes with Direct Drag-to-Resize & Drag-to-Move Clips */}
+        <div className="space-y-2 min-w-[680px]">
           {tracks.map((tr) => {
             const Icon = tr.icon;
             const trackClips = project.clips.filter((c) => c.track === tr.kind);
             return (
-              <div
-                key={tr.kind}
-                className="grid grid-cols-12 gap-2 items-center"
-              >
+              <div key={tr.kind} className="grid grid-cols-12 gap-2 items-center">
                 <div className="col-span-2 text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
                   <Icon className="w-3.5 h-3.5 text-[#2563EB]" />
                   <span className="truncate">{tr.label}</span>
                 </div>
-                <div className="col-span-10 relative h-11 rounded-lg bg-slate-100 dark:bg-[#181C26] border border-slate-200 dark:border-[#232732] overflow-hidden">
+                <div
+                  data-timeline-lane="true"
+                  data-track-kind={tr.kind}
+                  className="col-span-10 relative h-12 rounded-lg bg-slate-100 dark:bg-[#181C26] border border-slate-200 dark:border-[#232732] overflow-hidden"
+                >
                   {/* Playhead vertical marker */}
                   <div
-                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[#2563EB] z-20"
-                    style={{ left: `${(playheadSec / Math.max(1, totalDuration)) * 100}%` }}
+                    className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[#2563EB] z-30"
+                    style={{ left: `${(playheadSec / Math.max(1, timelineSpanSec)) * 100}%` }}
                   />
 
                   {trackClips.map((clip) => {
-                    const leftPct = (clip.startSec / Math.max(1, totalDuration)) * 100;
-                    const widthPct = Math.max(5, (clip.durationSec / Math.max(1, totalDuration)) * 100);
+                    const leftPct = (clip.startSec / Math.max(1, timelineSpanSec)) * 100;
+                    const widthPct = Math.max(3.5, (clip.durationSec / Math.max(1, timelineSpanSec)) * 100);
                     const isSel = clip.id === selectedClipId;
                     const peerLock = collab.isLockedByPeer(clip.id);
                     const colorCls =
                       tr.kind === 'video'
-                        ? 'bg-blue-600/90 text-white'
+                        ? 'bg-blue-600 text-white border border-blue-400/50'
                         : tr.kind === 'overlay'
-                        ? 'bg-slate-800 dark:bg-slate-700 text-white'
-                        : 'bg-emerald-600/90 text-white';
+                        ? 'bg-slate-800 dark:bg-slate-700 text-white border border-slate-500/50'
+                        : 'bg-emerald-600 text-white border border-emerald-400/50';
 
                     return (
-                      <button
+                      <div
                         key={clip.id}
-                        type="button"
-                        onClick={() => selectClipWithLock(clip)}
+                        data-testid={`timeline-clip-${clip.id}`}
+                        data-clip-id={clip.id}
                         style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
-                        className={`absolute top-1 bottom-1 rounded-md px-2 text-left text-[11px] font-medium truncate transition-shadow cursor-pointer flex items-center gap-1 ${colorCls} ${
+                        className={`group absolute top-1 bottom-1 rounded-md text-[11px] font-medium transition-shadow flex items-center select-none touch-none ${colorCls} ${
                           peerLock
-                            ? 'ring-2 ring-amber-400 z-10'
+                            ? 'ring-2 ring-amber-400 z-20'
                             : isSel
-                              ? 'ring-2 ring-sky-300 z-10'
-                              : 'opacity-90 hover:opacity-100'
+                              ? 'ring-2 ring-sky-300 z-20 shadow-md'
+                              : 'hover:brightness-105 z-10'
                         }`}
                         title={
                           peerLock
                             ? `${clip.name} (${isId ? 'Dikunci oleh' : 'Locked by'} ${peerLock.actorName})`
-                            : clip.name
+                            : `${clip.name} · ${formatFrameTimecode(clip.startSec, activeFps)} – ${formatFrameTimecode(clip.startSec + clip.durationSec, activeFps)}`
                         }
                       >
-                        {peerLock && <Lock className="w-3 h-3 shrink-0 text-amber-200" />}
-                        <span className="truncate">{clip.name}</span>
-                      </button>
+                        {/* Left Edge Resize Handle (Trim In) */}
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={isId ? `Resize tepi kiri ${clip.name}` : `Resize left edge of ${clip.name}`}
+                          data-testid={`clip-resize-left-${clip.id}`}
+                          onPointerDown={(e) => beginClipPointerInteraction(e, clip, 'resize-left')}
+                          className={`absolute left-0 top-0 bottom-0 w-2.5 rounded-l-md flex items-center justify-center z-20 transition-colors ${
+                            collab.canEdit && !peerLock
+                              ? 'cursor-ew-resize hover:bg-white/30'
+                              : 'cursor-not-allowed'
+                          }`}
+                        >
+                          <span
+                            className={`w-0.5 h-4 rounded-full bg-white/80 transition-opacity ${
+                              isSel ? 'opacity-100' : 'opacity-0 group-hover:opacity-90'
+                            }`}
+                          />
+                        </div>
+
+                        {/* Draggable Clip Body (Select + Drag-to-Move) */}
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          data-testid={`clip-body-${clip.id}`}
+                          onClick={() => selectClipWithLock(clip)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              selectClipWithLock(clip);
+                            }
+                          }}
+                          onPointerDown={(e) => beginClipPointerInteraction(e, clip, 'move')}
+                          className={`flex-1 h-full px-3 flex items-center justify-between gap-1.5 min-w-0 overflow-hidden ${
+                            collab.canEdit && !peerLock ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1 min-w-0 truncate">
+                            {peerLock && <Lock className="w-3 h-3 shrink-0 text-amber-200" />}
+                            <span className="truncate">{clip.name}</span>
+                          </span>
+                          <span className="hidden sm:inline text-[10px] font-mono tabular-nums text-white/80 shrink-0">
+                            {formatFrameTimecode(clip.durationSec, activeFps)}
+                          </span>
+                        </div>
+
+                        {/* Right Edge Resize Handle (Trim Out) */}
+                        <div
+                          role="separator"
+                          aria-orientation="vertical"
+                          aria-label={isId ? `Resize tepi kanan ${clip.name}` : `Resize right edge of ${clip.name}`}
+                          data-testid={`clip-resize-right-${clip.id}`}
+                          onPointerDown={(e) => beginClipPointerInteraction(e, clip, 'resize-right')}
+                          className={`absolute right-0 top-0 bottom-0 w-2.5 rounded-r-md flex items-center justify-center z-20 transition-colors ${
+                            collab.canEdit && !peerLock
+                              ? 'cursor-ew-resize hover:bg-white/30'
+                              : 'cursor-not-allowed'
+                          }`}
+                        >
+                          <span
+                            className={`w-0.5 h-4 rounded-full bg-white/80 transition-opacity ${
+                              isSel ? 'opacity-100' : 'opacity-0 group-hover:opacity-90'
+                            }`}
+                          />
+                        </div>
+                      </div>
                     );
                   })}
                 </div>
@@ -1032,14 +1798,14 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         lang={lang}
         defaultAnchor={{
           kind: 'multimedia',
-          timeSec: Number(playheadSec.toFixed(2)),
+          timeSec: Number(playheadSec.toFixed(3)),
           clipId: selectedClip?.id,
           clipName: selectedClip?.name,
         }}
         anchorLabel={
           selectedClip
-            ? `${formatTimecode(playheadSec)} · ${selectedClip.name}`
-            : `Timeline ${formatTimecode(playheadSec)}`
+            ? `${formatFrameTimecode(playheadSec, activeFps)} · ${selectedClip.name}`
+            : `Timeline ${formatFrameTimecode(playheadSec, activeFps)}`
         }
         onJumpToAnchor={handleJumpToAnchor}
       />

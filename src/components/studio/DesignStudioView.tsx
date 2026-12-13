@@ -42,6 +42,7 @@ import {
   serializeDesignDocumentToSvg,
 } from '../../utils/studioEngines';
 import { useStudioCollab } from '../../utils/useStudioCollab';
+import { useStudioCloudAutosave } from '../../utils/useStudioCloudAutosave';
 import {
   CollabAccessGateOverlay,
   CollabCursorsOverlay,
@@ -49,6 +50,7 @@ import {
 } from '../collab/CollabWorkspaceBar';
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
 import type { CollabCommentAnchor } from '../../utils/collabAccessPolicy';
 
 interface DesignStudioViewProps {
@@ -124,6 +126,37 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     studioKind: 'design',
     displayName,
     onRemoteState: handleRemoteDoc,
+  });
+
+  const handleHydrateDesignCloud = useCallback(
+    (
+      restored: Record<string, unknown>,
+      meta: { source: 'cloud' | 'local-draft' | 'revision'; revision: number }
+    ) => {
+      if (restored && Array.isArray(restored.layers) && typeof restored.width === 'number') {
+        const nextDoc = restored as unknown as DesignDocumentState;
+        setDoc(nextDoc);
+        setSelectedLayerId(nextDoc.layers[nextDoc.layers.length - 1]?.id || null);
+        if (meta.source === 'revision') {
+          setStatusMessage(
+            isId
+              ? `Kanvas desain dipulihkan ke versi cloud v${meta.revision}.`
+              : `Design canvas restored to cloud version v${meta.revision}.`
+          );
+        }
+      }
+    },
+    [isId]
+  );
+
+  const autosave = useStudioCloudAutosave<Record<string, unknown>>({
+    studioKind: 'design',
+    projectSlug,
+    title: doc.title,
+    state: doc as unknown as Record<string, unknown>,
+    canEdit: collab.canEdit,
+    actorName: displayName || 'Kreator VZ',
+    onHydrateState: handleHydrateDesignCloud,
   });
 
   const commitDoc = useCallback(
@@ -680,6 +713,22 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <StudioAutosaveStatusControl
+            autosave={autosave}
+            lang={lang}
+            canEdit={collab.canEdit}
+            onDownloadVzStudio={() => {
+              void buildPortableVzStudioBundle({
+                studioKind: 'design',
+                projectSlug: doc.projectSlug,
+                title: doc.title,
+                statePayload: doc as unknown as Record<string, unknown>,
+              }).then((bundle) => {
+                triggerBlobDownload(bundle, `${doc.projectSlug}.vzstudio.zip`);
+              });
+            }}
+          />
+
           <CollabWorkspaceBar
             collab={collab}
             kind="design"

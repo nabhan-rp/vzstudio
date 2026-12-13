@@ -45,7 +45,7 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
 
   return (
     <header className="sticky top-0 z-40 bg-white/95 dark:bg-[#11141B]/95 backdrop-blur-sm border-b border-slate-200 dark:border-[#232732]">
-      <div className="max-w-[1440px] mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-6">
+      <div className="max-w-[1440px] mx-auto h-14 px-4 sm:px-6 flex items-center justify-between gap-3 lg:gap-5">
         {/* Zone 1: Single-line Brand Wordmark */}
         <a
           href="/"
@@ -55,10 +55,10 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
           {t.brandStudio}
         </a>
 
-        {/* Zone 2: 5 concise single-line text nav links */}
+        {/* Zone 2: Concise single-line text nav links (lg+ prevents crowding on 768px–1023px split viewports) */}
         <nav
           aria-label="Navigasi VZ Studio"
-          className="hidden md:flex items-center gap-6 text-sm font-medium"
+          className="hidden lg:flex items-center gap-5 text-sm font-medium"
         >
           {navItems.map((item) => {
             const isActive = activePreset === item.id;
@@ -127,18 +127,18 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
             type="button"
             onClick={() => setMobileMenuOpen((v) => !v)}
             aria-label="Menu navigasi"
-            className="md:hidden h-9 w-9 rounded-lg border border-slate-200 dark:border-[#2A303E] text-slate-700 dark:text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
+            className="lg:hidden h-9 w-9 rounded-lg border border-slate-200 dark:border-[#2A303E] text-slate-700 dark:text-slate-200 inline-flex items-center justify-center shrink-0 cursor-pointer"
           >
             {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
           </button>
         </div>
       </div>
 
-      {/* Mobile Nav Drawer */}
+      {/* Mobile / Split-Pane Nav Drawer */}
       {mobileMenuOpen && (
         <nav
           aria-label="Navigasi seluler VZ Studio"
-          className="md:hidden border-t border-slate-200 dark:border-[#232732] bg-white dark:bg-[#11141B] px-4 py-3 flex flex-col gap-1"
+          className="lg:hidden border-t border-slate-200 dark:border-[#232732] bg-white dark:bg-[#11141B] px-4 py-3 flex flex-col gap-1"
         >
           {navItems.map((item) => {
             const isActive = activePreset === item.id;

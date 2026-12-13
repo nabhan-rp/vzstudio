@@ -23,6 +23,7 @@ import {
   encodeStereoFloatToWav,
 } from '../../utils/studioEngines';
 import { useStudioCollab } from '../../utils/useStudioCollab';
+import { useStudioCloudAutosave } from '../../utils/useStudioCloudAutosave';
 import {
   CollabAccessGateOverlay,
   CollabCursorsOverlay,
@@ -30,6 +31,7 @@ import {
 } from '../collab/CollabWorkspaceBar';
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
 import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
 interface AudioMixerStudioViewProps {
@@ -168,6 +170,43 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
     displayName,
     onRemoteState: handleRemoteMixer,
     onRemoteTransport: handleRemoteTransport,
+  });
+
+  const mixerCloudState = React.useMemo(
+    () => ({
+      deckA: { ...deckA, isPlaying: false },
+      deckB: { ...deckB, isPlaying: false },
+      crossfader,
+      masterVol,
+    }),
+    [crossfader, deckA, deckB, masterVol]
+  );
+
+  const handleHydrateMixerCloud = useCallback(
+    (
+      restored: Record<string, unknown>,
+      meta: { source: 'cloud' | 'local-draft' | 'revision'; revision: number }
+    ) => {
+      handleRemoteMixer(restored);
+      if (meta.source === 'revision') {
+        setStatusMsg(
+          isId
+            ? `Pengaturan mixer dipulihkan ke versi cloud v${meta.revision}.`
+            : `Mixer preset restored to cloud version v${meta.revision}.`
+        );
+      }
+    },
+    [handleRemoteMixer, isId]
+  );
+
+  const autosave = useStudioCloudAutosave<Record<string, unknown>>({
+    studioKind: 'mixer',
+    projectSlug,
+    title: `Mixer ${projectSlug}`,
+    state: mixerCloudState as unknown as Record<string, unknown>,
+    canEdit: collab.canEdit,
+    actorName: displayName || 'Kreator VZ',
+    onHydrateState: handleHydrateMixerCloud,
   });
 
   const emitMixerTransport = useCallback(
@@ -666,6 +705,13 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <StudioAutosaveStatusControl
+            autosave={autosave}
+            lang={lang}
+            canEdit={collab.canEdit}
+            onDownloadVzStudio={handleSaveSetBundle}
+          />
+
           <CollabWorkspaceBar
             collab={collab}
             kind="mixer"

@@ -11,6 +11,18 @@
  */
 import { buildVzVideoHandoffManifest } from '../../src/utils/studioEngines';
 import {
+  buildVzStudioCloudEnvelope,
+  computeStudioPayloadFingerprint,
+  MAX_AUTOSAVE_REVISIONS_RETAINED,
+  normalizeAutosaveKind,
+  normalizeAutosaveSlug,
+  validateStudioAutosavePayload,
+} from '../../src/utils/studioAutosaveEngine';
+import type {
+  StudioAutosaveEnvelope,
+  StudioAutosaveRevisionSummary,
+} from '../../src/types/studio';
+import {
   buildStudioRobotsTxt,
   buildStudioSitemapXml,
   injectStudioSeoHtml,
@@ -991,6 +1003,12 @@ export async function handleStudioWorkerFetch(
     return collabResp;
   }
 
+  // Cloud `.vzstudio` Autosave & Snapshot History APIs (D1 primary + KV fallback)
+  const autosaveResp = await handleWorkerStudioAutosaveRoutes(request, env, preset);
+  if (autosaveResp) {
+    return autosaveResp;
+  }
+
   const url = new URL(request.url);
 
   // Serve fresh studio.vz.gay crawler manifests directly at the edge
@@ -1040,6 +1058,433 @@ export async function handleStudioWorkerFetch(
   }
 
   return Response.json({ ok: true, workerPreset: preset, path: url.pathname });
+}
+
+/**
+ * Handles `.vzstudio` Cloud Autosave & Revision History endpoints at the Cloudflare Edge:
+ * - `GET  /api/v1/studio/projects/:kind/:slug/autosave`
+ * - `PUT  /api/v1/studio/projects/:kind/:slug/autosave`
+ * - `GET  /api/v1/studio/projects/:kind/:slug/autosave/revisions/:rev`
+ * Uses strictly parameterized D1 SQL (`STUDIO_DB`) with KV fallback (`STUDIO_KV`).
+ */
+async function handleWorkerStudioAutosaveRoutes(
+  request: Request,
+  env: StudioWorkerEnv,
+  preset: WorkerPresetMode
+): Promise<Response | null> {
+  if (preset === 'photo' || preset === 'media') return null;
+
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/\/+$/, '');
+  const revMatch = path.match(/^\/api\/v1\/studio\/projects\/([^/]+)\/([^/]+)\/autosave\/revisions\/(\d+)$/);
+  const baseMatch = !revMatch
+    ? path.match(/^\/api\/v1\/studio\/projects\/([^/]+)\/([^/]+)\/autosave$/)
+    : null;
+
+  if (!revMatch && !baseMatch) return null;
+
+  const rawKind = decodeURIComponent((revMatch || baseMatch)![1]);
+  const rawSlug = decodeURIComponent((revMatch || baseMatch)![2]);
+  const kind = normalizeAutosaveKind(rawKind);
+  if (!kind) {
+    return Response.json({ ok: false, error: 'Jenis studio tidak valid.' }, { status: 400 });
+  }
+  const slug = normalizeAutosaveSlug(rawSlug);
+  const projectKey = `${kind}:${slug}`;
+  const kvKey = `vzstudio_autosave:${projectKey}`;
+  const privateHeaders = { 'Cache-Control': 'private, no-store' };
+
+  // ── GET specific historical revision ──
+  if (revMatch && request.method === 'GET') {
+    const revNum = Number.parseInt(revMatch[3], 10);
+    if (!Number.isFinite(revNum) || revNum < 1) {
+      return Response.json({ ok: false, error: 'Nomor revisi tidak valid.' }, { status: 400, headers: privateHeaders });
+    }
+    if (env.STUDIO_DB) {
+      try {
+        const row = await env.STUDIO_DB.prepare(
+          `SELECT payload_json FROM studio_project_autosave_revisions WHERE project_key = ? AND revision = ? LIMIT 1`
+        )
+          .bind(projectKey, revNum)
+          .first<{ payload_json?: string }>();
+        if (row?.payload_json) {
+          return Response.json(
+            { ok: true, envelope: JSON.parse(row.payload_json) as StudioAutosaveEnvelope },
+            { headers: privateHeaders }
+          );
+        }
+      } catch {
+        // fallback to KV below
+      }
+    }
+    if (env.STUDIO_KV) {
+      const rawRev = await env.STUDIO_KV.get(`${kvKey}:rev:${revNum}`).catch(() => null);
+      if (rawRev) {
+        return Response.json(
+          { ok: true, envelope: JSON.parse(rawRev) as StudioAutosaveEnvelope },
+          { headers: privateHeaders }
+        );
+      }
+    }
+    return Response.json({ ok: false, error: 'Revisi snapshot tidak ditemukan.' }, { status: 404, headers: privateHeaders });
+  }
+
+  // ── GET latest autosave + revision list ──
+  if (baseMatch && request.method === 'GET') {
+    if (env.STUDIO_DB) {
+      try {
+        const mainRow = await env.STUDIO_DB.prepare(
+          `SELECT payload_json FROM studio_project_autosaves WHERE project_key = ? LIMIT 1`
+        )
+          .bind(projectKey)
+          .first<{ payload_json?: string }>();
+        if (mainRow?.payload_json) {
+          const revRows = await env.STUDIO_DB.prepare(
+            `SELECT revision, payload_hash, size_bytes, summary_note, is_named_snapshot, actor_name, saved_at
+             FROM studio_project_autosave_revisions
+             WHERE project_key = ?
+             ORDER BY revision DESC
+             LIMIT ?`
+          )
+            .bind(projectKey, MAX_AUTOSAVE_REVISIONS_RETAINED)
+            .all<Record<string, unknown>>();
+          const revisions: StudioAutosaveRevisionSummary[] = (revRows.results || []).map((r) => ({
+            revision: Number(r.revision || 1),
+            payloadHash: String(r.payload_hash || ''),
+            sizeBytes: Number(r.size_bytes || 0),
+            summaryNote: String(r.summary_note || ''),
+            isNamedSnapshot: Boolean(Number(r.is_named_snapshot || 0)),
+            actorName: String(r.actor_name || 'Kreator VZ'),
+            savedAt: String(r.saved_at || ''),
+          }));
+          return Response.json(
+            {
+              ok: true,
+              found: true,
+              envelope: JSON.parse(mainRow.payload_json) as StudioAutosaveEnvelope,
+              revisions,
+            },
+            { headers: privateHeaders }
+          );
+        }
+      } catch {
+        // fallback to KV
+      }
+    }
+
+    if (env.STUDIO_KV) {
+      const raw = await env.STUDIO_KV.get(kvKey).catch(() => null);
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw) as {
+            envelope: StudioAutosaveEnvelope;
+            revisions: StudioAutosaveRevisionSummary[];
+          };
+          return Response.json(
+            { ok: true, found: true, envelope: parsed.envelope, revisions: parsed.revisions || [] },
+            { headers: privateHeaders }
+          );
+        } catch {
+          // fall through
+        }
+      }
+    }
+
+    return Response.json(
+      { ok: true, found: false, envelope: null, revisions: [] },
+      { headers: privateHeaders }
+    );
+  }
+
+  // ── PUT save new `.vzstudio` cloud revision ──
+  if (baseMatch && request.method === 'PUT') {
+    const csrf = verifyMutationCsrfGuard({
+      method: request.method,
+      originHeader: request.headers.get('Origin'),
+      requestedWithHeader: request.headers.get('X-Requested-With'),
+      hostHeader: request.headers.get('Host'),
+      allowLocalDev: false,
+    });
+    if (!csrf.allowed) {
+      return Response.json({ ok: false, error: csrf.reason || 'CSRF check failed' }, { status: 403, headers: privateHeaders });
+    }
+
+    const body = (await request.json().catch(() => null)) as {
+      title?: string;
+      state?: Record<string, unknown>;
+      summaryNote?: string;
+      isNamedSnapshot?: boolean;
+      actorName?: string;
+    } | null;
+
+    const validation = validateStudioAutosavePayload(kind, body?.state);
+    if (!validation.valid || !body?.state) {
+      return Response.json(
+        { ok: false, error: validation.reason || 'Payload proyek tidak valid.' },
+        { status: 400, headers: privateHeaders }
+      );
+    }
+
+    // Resolve optional signed-in studio user strictly from isolated `vz_studio_session`
+    let actorSub: string | null = null;
+    let resolvedActorName = String(body.actorName || 'Kreator VZ').trim().slice(0, 64) || 'Kreator VZ';
+    const sessionSecret = getWorkerSessionSecret(env);
+    if (sessionSecret) {
+      const cookieName = resolveSurfaceCookieName('studio', env.AUTH_COOKIE_NAME);
+      const resolvedAuth = await resolveEffectiveAuthHeader(
+        request.headers.get('Authorization'),
+        request.headers.get('Cookie'),
+        sessionSecret,
+        cookieName
+      );
+      if (resolvedAuth.authHeader) {
+        const user = await verifyVzAccountsBearerToken(resolvedAuth.authHeader, {
+          accountsIssuer: getWorkerIssuer(env),
+          expectedAudience: getWorkerClientId(env),
+          vzAccountsBinding: env.VZACCOUNTS,
+          internalRpcSecret: env.INTERNAL_RPC_SECRET,
+          adminEmails: env.ADMIN_EMAILS,
+          allowLocalDevFallback: false,
+        });
+        if (user.isAuthenticated && user.sub) {
+          actorSub = user.sub;
+          if (user.name) resolvedActorName = user.name.slice(0, 64);
+        }
+      }
+    }
+
+    const payloadHash = computeStudioPayloadFingerprint(body.state);
+    const isNamed = Boolean(body.isNamedSnapshot);
+    const title = String(body.title || slug).trim().slice(0, 120) || slug;
+    const summaryNote = String(body.summaryNote || '').trim().slice(0, 96) || (isNamed ? 'Snapshot Manual' : 'Autosave');
+    const nowIso = new Date().toISOString();
+
+    if (env.STUDIO_DB) {
+      try {
+        const current = await env.STUDIO_DB.prepare(
+          `SELECT revision, payload_hash, size_bytes, updated_at FROM studio_project_autosaves WHERE project_key = ? LIMIT 1`
+        )
+          .bind(projectKey)
+          .first<{ revision?: number; payload_hash?: string; size_bytes?: number; updated_at?: string }>();
+
+        if (current && !isNamed && current.payload_hash === payloadHash) {
+          const revRows = await env.STUDIO_DB.prepare(
+            `SELECT revision, payload_hash, size_bytes, summary_note, is_named_snapshot, actor_name, saved_at
+             FROM studio_project_autosave_revisions WHERE project_key = ? ORDER BY revision DESC LIMIT ?`
+          )
+            .bind(projectKey, MAX_AUTOSAVE_REVISIONS_RETAINED)
+            .all<Record<string, unknown>>();
+          const revisions: StudioAutosaveRevisionSummary[] = (revRows.results || []).map((r) => ({
+            revision: Number(r.revision || 1),
+            payloadHash: String(r.payload_hash || ''),
+            sizeBytes: Number(r.size_bytes || 0),
+            summaryNote: String(r.summary_note || ''),
+            isNamedSnapshot: Boolean(Number(r.is_named_snapshot || 0)),
+            actorName: String(r.actor_name || 'Kreator VZ'),
+            savedAt: String(r.saved_at || ''),
+          }));
+          return Response.json(
+            {
+              ok: true,
+              deduped: true,
+              revision: Number(current.revision || 1),
+              payloadHash,
+              sizeBytes: Number(current.size_bytes || validation.sizeBytes),
+              savedAt: String(current.updated_at || nowIso),
+              revisions,
+            },
+            { headers: privateHeaders }
+          );
+        }
+
+        const nextRevision = Number(current?.revision || 0) + 1;
+        const envelope = buildVzStudioCloudEnvelope({
+          studioKind: kind,
+          projectSlug: slug,
+          title,
+          revision: nextRevision,
+          payloadHash,
+          sizeBytes: validation.sizeBytes,
+          savedAt: nowIso,
+          actorName: resolvedActorName,
+          state: body.state,
+        });
+        const envelopeJson = JSON.stringify(envelope);
+
+        await env.STUDIO_DB.prepare(
+          `INSERT INTO studio_project_autosaves
+            (project_key, studio_kind, project_slug, title, format_version, revision, payload_hash, size_bytes, payload_json, actor_sub, actor_name, updated_at, created_at)
+           VALUES (?, ?, ?, ?, 'vzstudio/v1', ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(project_key) DO UPDATE SET
+            title = excluded.title,
+            revision = excluded.revision,
+            payload_hash = excluded.payload_hash,
+            size_bytes = excluded.size_bytes,
+            payload_json = excluded.payload_json,
+            actor_sub = excluded.actor_sub,
+            actor_name = excluded.actor_name,
+            updated_at = excluded.updated_at`
+        )
+          .bind(
+            projectKey,
+            kind,
+            slug,
+            title,
+            nextRevision,
+            payloadHash,
+            validation.sizeBytes,
+            envelopeJson,
+            actorSub,
+            resolvedActorName,
+            nowIso,
+            nowIso
+          )
+          .run();
+
+        const revId = `${projectKey}:v${nextRevision}`;
+        await env.STUDIO_DB.prepare(
+          `INSERT OR REPLACE INTO studio_project_autosave_revisions
+            (id, project_key, revision, payload_hash, size_bytes, summary_note, is_named_snapshot, payload_json, actor_sub, actor_name, saved_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            revId,
+            projectKey,
+            nextRevision,
+            payloadHash,
+            validation.sizeBytes,
+            summaryNote,
+            isNamed ? 1 : 0,
+            envelopeJson,
+            actorSub,
+            resolvedActorName,
+            nowIso
+          )
+          .run();
+
+        // Keep hot window clean (retain latest 15 revisions)
+        await env.STUDIO_DB.prepare(
+          `DELETE FROM studio_project_autosave_revisions
+           WHERE project_key = ? AND revision NOT IN (
+             SELECT revision FROM studio_project_autosave_revisions
+             WHERE project_key = ?
+             ORDER BY revision DESC
+             LIMIT ?
+           )`
+        )
+          .bind(projectKey, projectKey, MAX_AUTOSAVE_REVISIONS_RETAINED)
+          .run();
+
+        const revRows = await env.STUDIO_DB.prepare(
+          `SELECT revision, payload_hash, size_bytes, summary_note, is_named_snapshot, actor_name, saved_at
+           FROM studio_project_autosave_revisions WHERE project_key = ? ORDER BY revision DESC LIMIT ?`
+        )
+          .bind(projectKey, MAX_AUTOSAVE_REVISIONS_RETAINED)
+          .all<Record<string, unknown>>();
+        const revisions: StudioAutosaveRevisionSummary[] = (revRows.results || []).map((r) => ({
+          revision: Number(r.revision || 1),
+          payloadHash: String(r.payload_hash || ''),
+          sizeBytes: Number(r.size_bytes || 0),
+          summaryNote: String(r.summary_note || ''),
+          isNamedSnapshot: Boolean(Number(r.is_named_snapshot || 0)),
+          actorName: String(r.actor_name || 'Kreator VZ'),
+          savedAt: String(r.saved_at || ''),
+        }));
+
+        return Response.json(
+          {
+            ok: true,
+            deduped: false,
+            revision: nextRevision,
+            payloadHash,
+            sizeBytes: validation.sizeBytes,
+            savedAt: nowIso,
+            revisions,
+          },
+          { headers: privateHeaders }
+        );
+      } catch {
+        // fall through to KV backup if D1 table isn't migrated yet
+      }
+    }
+
+    if (env.STUDIO_KV) {
+      let prevRev = 0;
+      let prevRevisions: StudioAutosaveRevisionSummary[] = [];
+      const existingRaw = await env.STUDIO_KV.get(kvKey).catch(() => null);
+      if (existingRaw) {
+        try {
+          const parsed = JSON.parse(existingRaw) as {
+            envelope: StudioAutosaveEnvelope;
+            revisions: StudioAutosaveRevisionSummary[];
+          };
+          prevRev = parsed.envelope?.revision || 0;
+          prevRevisions = parsed.revisions || [];
+          if (!isNamed && parsed.envelope?.payloadHash === payloadHash) {
+            return Response.json(
+              {
+                ok: true,
+                deduped: true,
+                revision: prevRev,
+                payloadHash,
+                sizeBytes: parsed.envelope.sizeBytes,
+                savedAt: parsed.envelope.savedAt,
+                revisions: prevRevisions,
+              },
+              { headers: privateHeaders }
+            );
+          }
+        } catch {
+          // ignore corrupt KV
+        }
+      }
+      const nextRevision = prevRev + 1;
+      const envelope = buildVzStudioCloudEnvelope({
+        studioKind: kind,
+        projectSlug: slug,
+        title,
+        revision: nextRevision,
+        payloadHash,
+        sizeBytes: validation.sizeBytes,
+        savedAt: nowIso,
+        actorName: resolvedActorName,
+        state: body.state,
+      });
+      const summary: StudioAutosaveRevisionSummary = {
+        revision: nextRevision,
+        payloadHash,
+        sizeBytes: validation.sizeBytes,
+        summaryNote,
+        isNamedSnapshot: isNamed,
+        actorName: resolvedActorName,
+        savedAt: nowIso,
+      };
+      const nextRevisions = [summary, ...prevRevisions].slice(0, MAX_AUTOSAVE_REVISIONS_RETAINED);
+      await Promise.all([
+        env.STUDIO_KV.put(kvKey, JSON.stringify({ envelope, revisions: nextRevisions })),
+        env.STUDIO_KV.put(`${kvKey}:rev:${nextRevision}`, JSON.stringify(envelope)),
+      ]);
+      return Response.json(
+        {
+          ok: true,
+          deduped: false,
+          revision: nextRevision,
+          payloadHash,
+          sizeBytes: validation.sizeBytes,
+          savedAt: nowIso,
+          revisions: nextRevisions,
+        },
+        { headers: privateHeaders }
+      );
+    }
+
+    return Response.json(
+      { ok: false, error: 'Penyimpanan cloud autosave belum tersedia.' },
+      { status: 503, headers: privateHeaders }
+    );
+  }
+
+  return null;
 }
 
 /**

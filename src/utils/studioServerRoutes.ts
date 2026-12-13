@@ -16,9 +16,19 @@ import type {
   PhotoBoard,
   PhotoItem,
   PhotoSearchSource,
+  StudioAutosaveEnvelope,
+  StudioAutosaveRevisionSummary,
   VzVideoHandoffRequest,
 } from '../types/studio';
 import { buildVzVideoHandoffManifest } from './studioEngines';
+import {
+  buildVzStudioCloudEnvelope,
+  computeStudioPayloadFingerprint,
+  MAX_AUTOSAVE_REVISIONS_RETAINED,
+  normalizeAutosaveKind,
+  normalizeAutosaveSlug,
+  validateStudioAutosavePayload,
+} from './studioAutosaveEngine';
 import {
   mountCollabServerAndWebSockets,
   type CollabServerAuthOptions,
@@ -371,6 +381,162 @@ export function mountStudioBackendAndWebSockets(
 
   // ── 1. Real-Time Collaborative WebSocket Server + User Role & Role Link APIs ──
   mountCollabServerAndWebSockets(app, httpServer, collabAuthOptions);
+
+  // ── 1b. `.vzstudio` Cloud Autosave & Revision History APIs (Express parity with D1) ──
+  interface StoredExpressAutosaveRevision extends StudioAutosaveRevisionSummary {
+    envelope: StudioAutosaveEnvelope;
+  }
+  interface StoredExpressAutosaveEntry {
+    latest: StudioAutosaveEnvelope;
+    revisions: StoredExpressAutosaveRevision[];
+  }
+  const autosaveStore = new Map<string, StoredExpressAutosaveEntry>();
+
+  const toRevisionSummaries = (revs: StoredExpressAutosaveRevision[]): StudioAutosaveRevisionSummary[] =>
+    revs.map(({ envelope: _env, ...summary }) => summary);
+
+  app.get('/api/v1/studio/projects/:kind/:slug/autosave', (req: Request, res: Response) => {
+    const kind = normalizeAutosaveKind(String(req.params.kind || ''));
+    if (!kind) {
+      res.status(400).json({ ok: false, error: 'Jenis studio tidak valid.' });
+      return;
+    }
+    const slug = normalizeAutosaveSlug(String(req.params.slug || ''));
+    const key = `${kind}:${slug}`;
+    const entry = autosaveStore.get(key);
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!entry) {
+      res.json({ ok: true, found: false, envelope: null, revisions: [] });
+      return;
+    }
+    res.json({
+      ok: true,
+      found: true,
+      envelope: entry.latest,
+      revisions: toRevisionSummaries(entry.revisions),
+    });
+  });
+
+  app.put('/api/v1/studio/projects/:kind/:slug/autosave', (req: Request, res: Response) => {
+    // CSRF origin check
+    const origin = req.headers.origin;
+    const host = req.get('host');
+    if (origin && host) {
+      try {
+        if (new URL(origin).host.toLowerCase() !== host.toLowerCase()) {
+          res.status(403).json({ ok: false, error: 'Origin permintaan tidak cocok.' });
+          return;
+        }
+      } catch {
+        res.status(403).json({ ok: false, error: 'Header Origin tidak valid.' });
+        return;
+      }
+    }
+
+    const kind = normalizeAutosaveKind(String(req.params.kind || ''));
+    if (!kind) {
+      res.status(400).json({ ok: false, error: 'Jenis studio tidak valid.' });
+      return;
+    }
+    const slug = normalizeAutosaveSlug(String(req.params.slug || ''));
+    const body = req.body as {
+      title?: string;
+      state?: Record<string, unknown>;
+      summaryNote?: string;
+      isNamedSnapshot?: boolean;
+      actorName?: string;
+    } | null;
+
+    const validation = validateStudioAutosavePayload(kind, body?.state);
+    if (!validation.valid || !body?.state) {
+      res.status(400).json({ ok: false, error: validation.reason || 'Payload proyek tidak valid.' });
+      return;
+    }
+
+    const key = `${kind}:${slug}`;
+    const existing = autosaveStore.get(key);
+    const payloadHash = computeStudioPayloadFingerprint(body.state);
+    const isNamed = Boolean(body.isNamedSnapshot);
+    const nowIso = new Date().toISOString();
+    const actorName = String(body.actorName || 'Kreator VZ').trim().slice(0, 64) || 'Kreator VZ';
+    const title = String(body.title || slug).trim().slice(0, 120) || slug;
+    const summaryNote = String(body.summaryNote || '').trim().slice(0, 96);
+
+    res.setHeader('Cache-Control', 'private, no-store');
+
+    // Deduplicate identical autosaves unless explicitly creating a named snapshot
+    if (existing && !isNamed && existing.latest.payloadHash === payloadHash) {
+      res.json({
+        ok: true,
+        deduped: true,
+        revision: existing.latest.revision,
+        payloadHash: existing.latest.payloadHash,
+        sizeBytes: existing.latest.sizeBytes,
+        savedAt: existing.latest.savedAt,
+        revisions: toRevisionSummaries(existing.revisions),
+      });
+      return;
+    }
+
+    const nextRevision = (existing?.latest.revision || 0) + 1;
+    const envelope = buildVzStudioCloudEnvelope({
+      studioKind: kind,
+      projectSlug: slug,
+      title,
+      revision: nextRevision,
+      payloadHash,
+      sizeBytes: validation.sizeBytes,
+      savedAt: nowIso,
+      actorName,
+      state: body.state,
+    });
+
+    const revEntry: StoredExpressAutosaveRevision = {
+      revision: nextRevision,
+      payloadHash,
+      sizeBytes: validation.sizeBytes,
+      summaryNote: summaryNote || (isNamed ? 'Snapshot Manual' : 'Autosave'),
+      isNamedSnapshot: isNamed,
+      actorName,
+      savedAt: nowIso,
+      envelope,
+    };
+
+    const nextRevisions = [revEntry, ...(existing?.revisions || [])].slice(0, MAX_AUTOSAVE_REVISIONS_RETAINED);
+    autosaveStore.set(key, { latest: envelope, revisions: nextRevisions });
+
+    res.json({
+      ok: true,
+      deduped: false,
+      revision: nextRevision,
+      payloadHash,
+      sizeBytes: validation.sizeBytes,
+      savedAt: nowIso,
+      revisions: toRevisionSummaries(nextRevisions),
+    });
+  });
+
+  app.get('/api/v1/studio/projects/:kind/:slug/autosave/revisions/:rev', (req: Request, res: Response) => {
+    const kind = normalizeAutosaveKind(String(req.params.kind || ''));
+    if (!kind) {
+      res.status(400).json({ ok: false, error: 'Jenis studio tidak valid.' });
+      return;
+    }
+    const slug = normalizeAutosaveSlug(String(req.params.slug || ''));
+    const revNum = Number.parseInt(String(req.params.rev || ''), 10);
+    if (!Number.isFinite(revNum) || revNum < 1) {
+      res.status(400).json({ ok: false, error: 'Nomor revisi tidak valid.' });
+      return;
+    }
+    const entry = autosaveStore.get(`${kind}:${slug}`);
+    const hit = entry?.revisions.find((r) => r.revision === revNum);
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!hit) {
+      res.status(404).json({ ok: false, error: 'Revisi snapshot tidak ditemukan.' });
+      return;
+    }
+    res.json({ ok: true, envelope: hit.envelope });
+  });
 
   // ── 2. Headless `media.vz.gay/*` Temp Media Preview & Handoff APIs ──────────
   app.get('/api/v1/media/health', (_req: Request, res: Response) => {

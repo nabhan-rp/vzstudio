@@ -181,3 +181,41 @@ CREATE TABLE IF NOT EXISTS video_handoff_jobs (
   expires_at TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
+
+-- Cloud Autosave Snapshots (`.vzstudio` format v1) modeled after VZ Desk hot revisions
+CREATE TABLE IF NOT EXISTS studio_project_autosaves (
+  project_key TEXT PRIMARY KEY,
+  studio_kind TEXT NOT NULL CHECK (studio_kind IN ('multimedia', 'design', 'mixer')),
+  project_slug TEXT NOT NULL,
+  title TEXT NOT NULL,
+  format_version TEXT NOT NULL DEFAULT 'vzstudio/v1',
+  revision INTEGER NOT NULL DEFAULT 1,
+  payload_hash TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL,
+  actor_sub TEXT,
+  actor_name TEXT NOT NULL DEFAULT 'Kreator VZ',
+  updated_at TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_studio_autosaves_kind_slug
+  ON studio_project_autosaves(studio_kind, project_slug, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS studio_project_autosave_revisions (
+  id TEXT PRIMARY KEY,
+  project_key TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  payload_hash TEXT NOT NULL,
+  size_bytes INTEGER NOT NULL DEFAULT 0,
+  summary_note TEXT NOT NULL DEFAULT '',
+  is_named_snapshot INTEGER NOT NULL DEFAULT 0,
+  payload_json TEXT NOT NULL,
+  actor_sub TEXT,
+  actor_name TEXT NOT NULL DEFAULT 'Kreator VZ',
+  saved_at TEXT NOT NULL,
+  UNIQUE (project_key, revision),
+  FOREIGN KEY (project_key) REFERENCES studio_project_autosaves(project_key) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_studio_autosave_revs_project
+  ON studio_project_autosave_revisions(project_key, revision DESC);
+

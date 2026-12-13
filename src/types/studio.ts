@@ -170,6 +170,8 @@ export interface TimelineClip {
   durationSec: number;
   trimInSec: number;
   trimOutSec: number;
+  sourceFps?: number;
+  sourceDurationSec?: number;
   mediaUrl?: string;
   mediaKind?: 'image' | 'video' | 'audio' | 'title';
   text?: string;
@@ -186,9 +188,36 @@ export interface MultimediaProjectState {
   projectSlug: string;
   title: string;
   aspectRatio: '16:9' | '9:16' | '1:1' | '4:5';
-  fps: 24 | 30 | 60;
+  fps: number;
+  fpsMode?: 'auto' | 'manual';
+  detectedFpsSource?: string;
   clips: TimelineClip[];
   updatedAt: string;
+}
+
+export type StudioAutosaveKind = 'multimedia' | 'design' | 'mixer';
+
+export interface StudioAutosaveRevisionSummary {
+  revision: number;
+  payloadHash: string;
+  sizeBytes: number;
+  summaryNote: string;
+  isNamedSnapshot: boolean;
+  actorName: string;
+  savedAt: string;
+}
+
+export interface StudioAutosaveEnvelope {
+  format: 'vzstudio/v1';
+  studioKind: StudioAutosaveKind;
+  projectSlug: string;
+  title: string;
+  revision: number;
+  payloadHash: string;
+  sizeBytes: number;
+  savedAt: string;
+  actorName: string;
+  state: Record<string, unknown>;
 }
 
 // ── Audio Mixer Studio (Virtual DJ / Remix) ─────────────────────────────────
