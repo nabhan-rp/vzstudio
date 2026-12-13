@@ -5,6 +5,7 @@
  * and local development preview URLs into deterministic UI presets & deep slugs without Next.js.
  */
 import type { ResolvedStudioRoute, StudioUiPreset } from '../types/studio';
+import { resolveStudioRouteSeo } from './byosDocsSeoAndGenerator';
 
 export function normalizeSlugSegment(raw: string | undefined | null): string | null {
   if (!raw) return null;
@@ -152,6 +153,18 @@ export function resolveStudioRoute(params: {
     };
   }
 
+  if (first === 'docs' || first === 'panduan') {
+    return {
+      preset: 'studio-docs',
+      worker: 'vzstudio',
+      surface: 'studio',
+      slug: normalizeSlugSegment(second),
+      subPath: rawPath,
+      isStandalonePhotoHost: false,
+      canonicalDomain: 'studio.vz.gay',
+    };
+  }
+
   return {
     preset: 'studio-hub',
     worker: 'vzstudio',
@@ -200,6 +213,8 @@ export function resolveDocumentTitleForRoute(route: ResolvedStudioRoute, lang: '
         : `Audio Mixer & DJ Studio${route.slug ? ` · ${route.slug}` : ''} — VZ Studio`;
     case 'studio-storage':
       return isId ? 'Penyimpanan Cloud Saya — VZ Studio' : 'My Cloud Storage — VZ Studio';
+    case 'studio-docs':
+      return resolveStudioRouteSeo(route.slug ? `/docs/${route.slug}` : '/docs', lang).title;
     case 'photo-boards':
       return isId ? 'Papan Inspirasi — VZ Photo' : 'Inspiration Boards — VZ Photo';
     case 'photo-search':

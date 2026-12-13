@@ -366,6 +366,7 @@ export const STUDIO_UI_COPY = {
       design: 'Desain',
       mixer: 'Mixer Audio',
       storage: 'Cloud Saya',
+      docs: 'Panduan',
     },
     photoNav: {
       explore: 'Jelajah',
@@ -388,6 +389,7 @@ export const STUDIO_UI_COPY = {
       design: 'Design',
       mixer: 'Audio Mixer',
       storage: 'My Cloud',
+      docs: 'Docs',
     },
     photoNav: {
       explore: 'Explore',

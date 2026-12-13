@@ -15,6 +15,7 @@ export type StudioUiPreset =
   | 'studio-design'
   | 'studio-mixer'
   | 'studio-storage'
+  | 'studio-docs'
   | 'photo-explore'
   | 'photo-boards'
   | 'photo-search'

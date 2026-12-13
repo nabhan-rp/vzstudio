@@ -279,14 +279,23 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
                 : `${byosProfiles.length} storage linked · Supports Google Drive, OneDrive, Dropbox, Box, Yandex Disk, pCloud, MEGA, Sync, Nextcloud (Self-Hosted), S3, IPFS & Magnet.`}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigate('/storage')}
-            className="h-10 px-4 rounded-lg border border-slate-200 dark:border-[#2A303E] hover:bg-slate-50 dark:hover:bg-[#1E2432] text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <span>{isId ? 'Kelola Penyimpanan Cloud' : 'Manage Cloud Storage'}</span>
-            <ArrowRight className="w-4 h-4" />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('/storage')}
+              className="flex-1 h-10 px-4 rounded-lg border border-slate-200 dark:border-[#2A303E] hover:bg-slate-50 dark:hover:bg-[#1E2432] text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
+            >
+              <span>{isId ? 'Kelola Penyimpanan Cloud' : 'Manage Cloud Storage'}</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate('/docs')}
+              className="h-10 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] hover:border-[#2563EB] text-xs font-semibold text-[#2563EB] dark:text-blue-400 transition-colors whitespace-nowrap cursor-pointer"
+            >
+              {isId ? 'Panduan Setup' : 'Setup Docs'}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -342,6 +351,26 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-4">
+          <a
+            href="/docs"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/docs');
+            }}
+            className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors font-medium text-slate-700 dark:text-slate-300"
+          >
+            {isId ? 'Panduan BYOS (/docs)' : 'BYOS Docs (/docs)'}
+          </a>
+          <a
+            href="/docs/cors-generator"
+            onClick={(e) => {
+              e.preventDefault();
+              onNavigate('/docs/cors-generator');
+            }}
+            className="hover:text-[#2563EB] dark:hover:text-blue-400 transition-colors"
+          >
+            {isId ? 'Generator CORS' : 'CORS Generator'}
+          </a>
           <a
             href="/photo"
             onClick={(e) => {

@@ -1,5 +1,7 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowRight,
+  BookOpen,
   CheckCircle2,
   Cloud,
   FolderOpen,
@@ -11,6 +13,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { PROVIDER_TO_DOCS_SLUG } from '../../data/byosDocsCatalog';
 import type { Language } from '../../types/converter';
 import type { ByosProviderId, ConnectedByosProfile } from '../../types/studio';
 import { BYOS_PROVIDERS, validateByosEndpoint } from '../../utils/byosStorageEngine';
@@ -20,6 +23,7 @@ interface CloudStorageHubViewProps {
   profiles: ConnectedByosProfile[];
   onAddProfile: (profile: ConnectedByosProfile) => void;
   onRemoveProfile: (id: string) => void;
+  onNavigate?: (path: string) => void;
   onClose?: () => void;
   variant?: 'page' | 'modal';
 }
@@ -29,22 +33,41 @@ export const CloudStorageHubView: React.FC<CloudStorageHubViewProps> = ({
   profiles,
   onAddProfile,
   onRemoveProfile,
+  onNavigate,
   onClose,
   variant = 'page',
 }) => {
   const isId = lang === 'id';
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
-  const [activeProviderId, setActiveProviderId] = useState<ByosProviderId>('google-drive');
+  const [activeProviderId, setActiveProviderId] = useState<ByosProviderId>(() => {
+    if (typeof window !== 'undefined') {
+      const requested = new URLSearchParams(window.location.search).get('provider');
+      if (requested && BYOS_PROVIDERS.some((p) => p.id === requested)) {
+        return requested as ByosProviderId;
+      }
+    }
+    return 'google-drive';
+  });
   const [label, setLabel] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [folderName, setFolderName] = useState('/VZ-Studio');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const requested = new URLSearchParams(window.location.search).get('provider');
+    if (requested && BYOS_PROVIDERS.some((p) => p.id === requested)) {
+      setActiveProviderId(requested as ByosProviderId);
+    }
+  }, []);
+
   const activeProvider = useMemo(
     () => BYOS_PROVIDERS.find((p) => p.id === activeProviderId) || BYOS_PROVIDERS[0],
     [activeProviderId]
   );
+
+  const activeProviderDocSlug = PROVIDER_TO_DOCS_SLUG[activeProviderId] || null;
 
   const filteredProviders = useMemo(() => {
     if (selectedCategory === 'all') return BYOS_PROVIDERS;
@@ -110,16 +133,31 @@ export const CloudStorageHubView: React.FC<CloudStorageHubViewProps> = ({
               : 'VZ Studio keeps your creative work in your hands. Connect Google Drive, OneDrive, Dropbox, Box, Yandex Disk, pCloud, MEGA, Sync.com, Nextcloud (including self-hosted), S3-compatible buckets, IPFS, Magnet Torrents, or your own folder. Temporary render previews auto-delete within 1–3 hours.'}
           </p>
         </div>
-        {variant === 'modal' && onClose && (
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={isId ? 'Tutup panel penyimpanan' : 'Close storage modal'}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1E232E] cursor-pointer"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        )}
+        <div className="flex items-center gap-2 shrink-0">
+          {onNavigate && (
+            <a
+              href={activeProviderDocSlug ? `/docs/${activeProviderDocSlug}` : '/docs'}
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate(activeProviderDocSlug ? `/docs/${activeProviderDocSlug}` : '/docs');
+              }}
+              className="h-9 px-3.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#141821] hover:border-[#2563EB] text-xs font-semibold text-slate-800 dark:text-slate-100 inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+            >
+              <BookOpen className="w-3.5 h-3.5 text-[#2563EB] dark:text-blue-400" />
+              <span>{isId ? 'Panduan Setup BYOS' : 'BYOS Setup Docs'}</span>
+            </a>
+          )}
+          {variant === 'modal' && onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label={isId ? 'Tutup panel penyimpanan' : 'Close storage modal'}
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-[#1E232E] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Connected Storage Profiles */}
@@ -253,13 +291,31 @@ export const CloudStorageHubView: React.FC<CloudStorageHubViewProps> = ({
 
         {/* Connect Form */}
         <div className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#141821] p-5 space-y-4">
-          <div className="space-y-1">
+          <div className="space-y-2">
             <h3 className="font-display text-base font-semibold text-slate-900 dark:text-white">
               {isId ? `Tautkan ${activeProvider.name}` : `Connect ${activeProvider.name}`}
             </h3>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               {activeProvider.description[lang]}
             </p>
+            {onNavigate && activeProviderDocSlug && (
+              <a
+                href={`/docs/${activeProviderDocSlug}`}
+                onClick={(e) => {
+                  e.preventDefault();
+                  onNavigate(`/docs/${activeProviderDocSlug}`);
+                }}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#2563EB] dark:text-blue-400 hover:underline pt-0.5"
+              >
+                <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  {isId
+                    ? 'Lihat panduan setup mandiri & generator CORS'
+                    : 'Read self-setup guide & CORS generator'}
+                </span>
+                <ArrowRight className="w-3 h-3 shrink-0" />
+              </a>
+            )}
           </div>
 
           <form onSubmit={handleConnect} className="space-y-3.5">

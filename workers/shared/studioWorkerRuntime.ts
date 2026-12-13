@@ -11,6 +11,11 @@
  */
 import { buildVzVideoHandoffManifest } from '../../src/utils/studioEngines';
 import {
+  buildStudioRobotsTxt,
+  buildStudioSitemapXml,
+  injectStudioSeoHtml,
+} from '../../src/utils/byosDocsSeoAndGenerator';
+import {
   EnhancedStudioCollabRoomDO,
   handleWorkerCollabRoutes,
 } from './studioCollabWorker';
@@ -988,6 +993,24 @@ export async function handleStudioWorkerFetch(
 
   const url = new URL(request.url);
 
+  // Serve fresh studio.vz.gay crawler manifests directly at the edge
+  if (preset !== 'photo' && request.method === 'GET' && url.pathname === '/sitemap.xml') {
+    return new Response(buildStudioSitemapXml(), {
+      headers: {
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+  if (preset !== 'photo' && request.method === 'GET' && url.pathname === '/robots.txt') {
+    return new Response(buildStudioRobotsTxt(), {
+      headers: {
+        'Content-Type': 'text/plain; charset=utf-8',
+        'Cache-Control': 'public, max-age=3600',
+      },
+    });
+  }
+
   // Forward headless media/video APIs via Service Binding to `vzmedia`
   if (
     (url.pathname.startsWith('/api/v1/media/') || url.pathname.startsWith('/api/v1/video/')) &&
@@ -996,13 +1019,14 @@ export async function handleStudioWorkerFetch(
     return env.VZMEDIA.fetch(request);
   }
 
-  // Serve SPA asset from Cloudflare Workers Assets binding with preset meta injection
+  // Serve SPA asset from Cloudflare Workers Assets binding with per-route SEO + preset meta injection
   if (env.ASSETS) {
     const assetRes = await env.ASSETS.fetch(request);
     const contentType = assetRes.headers.get('Content-Type') || '';
     if (contentType.includes('text/html')) {
-      const html = await assetRes.text();
-      const injected = html.replace(
+      const rawHtml = await assetRes.text();
+      const seoHtml = preset !== 'photo' ? injectStudioSeoHtml(rawHtml, url.pathname, 'id') : rawHtml;
+      const injected = seoHtml.replace(
         '</head>',
         `<meta name="vz-ui-preset" content="${preset}" /></head>`
       );

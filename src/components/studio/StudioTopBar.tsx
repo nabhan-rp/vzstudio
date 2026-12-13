@@ -34,6 +34,7 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
     { id: 'studio-design', label: t.nav.design, path: '/design' },
     { id: 'studio-mixer', label: t.nav.mixer, path: '/mixer' },
     { id: 'studio-storage', label: t.nav.storage, path: '/storage' },
+    { id: 'studio-docs', label: t.nav.docs, path: '/docs' },
   ];
 
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, path: string) => {

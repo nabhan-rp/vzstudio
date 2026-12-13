@@ -12,6 +12,11 @@ import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { mountStudioBackendAndWebSockets } from './src/utils/studioServerRoutes';
 import {
+  buildStudioRobotsTxt,
+  buildStudioSitemapXml,
+  injectStudioSeoHtml,
+} from './src/utils/byosDocsSeoAndGenerator';
+import {
   ALL_FORMATS,
   FORMAT_CATEGORIES,
   getFormatSpec,
@@ -649,58 +654,7 @@ function escapeHtmlAttr(val: string): string {
 }
 
 function injectDynamicSeoIntoHtml(html: string, pathname: string): string {
-  const seo = resolveDynamicSeoMeta(pathname);
-  const titleSafe = escapeHtmlAttr(seo.title);
-  const descSafe = escapeHtmlAttr(seo.description);
-  const ogImgSafe = escapeHtmlAttr(seo.ogImageUrl);
-  const canonicalUrl = `https://convert.vz.gay${seo.canonicalPath === '/' ? '/' : seo.canonicalPath}`;
-
-  return html
-    .replace(/<title>[\s\S]*?<\/title>/i, `<title>${titleSafe}</title>`)
-    .replace(
-      /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="description" content="${descSafe}" />`
-    )
-    .replace(
-      /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:title" content="${titleSafe}" />`
-    )
-    .replace(
-      /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:description" content="${descSafe}" />`
-    )
-    .replace(
-      /<meta\s+property="og:url"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:url" content="${canonicalUrl}" />`
-    )
-    .replace(
-      /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:image" content="${ogImgSafe}" />`
-    )
-    .replace(
-      /<meta\s+property="og:image:secure_url"\s+content="[^"]*"\s*\/?>/i,
-      `<meta property="og:image:secure_url" content="${ogImgSafe}" />`
-    )
-    .replace(
-      /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="twitter:title" content="${titleSafe}" />`
-    )
-    .replace(
-      /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="twitter:description" content="${descSafe}" />`
-    )
-    .replace(
-      /<meta\s+name="twitter:url"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="twitter:url" content="${canonicalUrl}" />`
-    )
-    .replace(
-      /<meta\s+name="twitter:image"\s+content="[^"]*"\s*\/?>/i,
-      `<meta name="twitter:image" content="${ogImgSafe}" />`
-    )
-    .replace(
-      /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
-      `<link rel="canonical" href="${canonicalUrl}" />`
-    );
+  return injectStudioSeoHtml(html, pathname, 'id');
 }
 
 function purgeExpiredTempReferences() {
@@ -879,13 +833,13 @@ async function startServer() {
   app.get('/robots.txt', (_req, res) => {
     res.setHeader('Content-Type', 'text/plain; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.send(buildRobotsTxt());
+    res.send(buildStudioRobotsTxt());
   });
 
   app.get('/sitemap.xml', (_req, res) => {
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     res.setHeader('Cache-Control', 'public, max-age=3600');
-    res.send(buildSitemapXml());
+    res.send(buildStudioSitemapXml());
   });
 
   // ── Health & Capabilities ──────────────────────────────────────────────

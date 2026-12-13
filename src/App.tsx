@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AuthSsoModal } from './components/AuthSsoModal';
 import { PhotoStandaloneApp } from './components/photo/PhotoStandaloneApp';
+import { ByosDocsPortalView } from './components/docs/ByosDocsPortalView';
 import { AudioMixerStudioView } from './components/studio/AudioMixerStudioView';
 import { CloudStorageHubView } from './components/studio/CloudStorageHubView';
 import { DesignStudioView } from './components/studio/DesignStudioView';
@@ -359,6 +360,15 @@ export default function App() {
             profiles={byosProfiles}
             onAddProfile={handleAddByosProfile}
             onRemoveProfile={handleRemoveByosProfile}
+            onNavigate={navigate}
+          />
+        )}
+
+        {route.preset === 'studio-docs' && (
+          <ByosDocsPortalView
+            slug={route.slug}
+            lang={lang}
+            onNavigate={navigate}
           />
         )}
       </main>
@@ -369,6 +379,10 @@ export default function App() {
           profiles={byosProfiles}
           onAddProfile={handleAddByosProfile}
           onRemoveProfile={handleRemoveByosProfile}
+          onNavigate={(path) => {
+            setByosModalOpen(false);
+            navigate(path);
+          }}
           onClose={() => setByosModalOpen(false)}
           variant="modal"
         />
