@@ -17,9 +17,23 @@ not_found_handling = "single-page-application"
 run_worker_first = true
 
 [[d1_databases]]
-binding = "STUDIO_DB"
-database_name = "vz-studio-db"
-database_id = "replace-with-d1-id"
+binding = "PHOTOS_DB"
+database_name = "vz-photos-db"
+database_id = "replace-with-photos-d1-id"
+
+# Optional Future Photo Expansion Shards (Auto-DDL initializes automatically when bound):
+# [[d1_databases]]
+# binding = "DB_PHOTOS_PUBLIC"
+# database_name = "vz-photos-public-db"
+# database_id = "replace-with-photos-public-d1-id"
+# [[d1_databases]]
+# binding = "DB_PHOTOS_BOARDS"
+# database_name = "vz-photos-boards-db"
+# database_id = "replace-with-photos-boards-d1-id"
+# [[d1_databases]]
+# binding = "DB_PHOTOS_AUTOSAVE"
+# database_name = "vz-photos-autosave-db"
+# database_id = "replace-with-photos-autosave-d1-id"
 
 [[kv_namespaces]]
 binding = "STUDIO_KV"

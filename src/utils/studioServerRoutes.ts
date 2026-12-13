@@ -23,12 +23,11 @@ import type {
 import { buildVzVideoHandoffManifest } from './studioEngines';
 import {
   buildVzStudioCloudEnvelope,
-  computeStudioPayloadFingerprint,
-  MAX_AUTOSAVE_REVISIONS_RETAINED,
   normalizeAutosaveKind,
   normalizeAutosaveSlug,
   validateStudioAutosavePayload,
 } from './studioAutosaveEngine';
+import { MemoryCowVersionStore } from './cowMemoryStore';
 import {
   mountCollabServerAndWebSockets,
   type CollabServerAuthOptions,
@@ -382,18 +381,23 @@ export function mountStudioBackendAndWebSockets(
   // ── 1. Real-Time Collaborative WebSocket Server + User Role & Role Link APIs ──
   mountCollabServerAndWebSockets(app, httpServer, collabAuthOptions);
 
-  // ── 1b. `.vzstudio` Cloud Autosave & Revision History APIs (Express parity with D1) ──
-  interface StoredExpressAutosaveRevision extends StudioAutosaveRevisionSummary {
-    envelope: StudioAutosaveEnvelope;
-  }
-  interface StoredExpressAutosaveEntry {
-    latest: StudioAutosaveEnvelope;
-    revisions: StoredExpressAutosaveRevision[];
-  }
-  const autosaveStore = new Map<string, StoredExpressAutosaveEntry>();
+  // ── 1b. `.vzstudio` CoW Cloud Autosave & Revision History APIs (Express parity) ──
+  const studioCowStore = new MemoryCowVersionStore('studio');
+  const photoCowStore = new MemoryCowVersionStore('photo');
+  const studioHeads = new Map<string, StudioAutosaveEnvelope>();
 
-  const toRevisionSummaries = (revs: StoredExpressAutosaveRevision[]): StudioAutosaveRevisionSummary[] =>
-    revs.map(({ envelope: _env, ...summary }) => summary);
+  // Seed baseline v1 CoW snapshots for initial photo boards
+  for (const b of INITIAL_PHOTO_BOARDS) {
+    void photoCowStore.commit({
+      entityKey: `board:${b.id}`,
+      entityKind: 'board',
+      payload: b as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kurator VZ',
+      summaryNote: 'Versi awal papan',
+      nowIso: b.updatedAt,
+    });
+  }
 
   app.get('/api/v1/studio/projects/:kind/:slug/autosave', (req: Request, res: Response) => {
     const kind = normalizeAutosaveKind(String(req.params.kind || ''));
@@ -403,22 +407,23 @@ export function mountStudioBackendAndWebSockets(
     }
     const slug = normalizeAutosaveSlug(String(req.params.slug || ''));
     const key = `${kind}:${slug}`;
-    const entry = autosaveStore.get(key);
+    const head = studioHeads.get(key);
     res.setHeader('Cache-Control', 'private, no-store');
-    if (!entry) {
+    if (!head) {
       res.json({ ok: true, found: false, envelope: null, revisions: [] });
       return;
     }
+    const history = studioCowStore.listRevisionsAndStats(key, 40);
     res.json({
       ok: true,
       found: true,
-      envelope: entry.latest,
-      revisions: toRevisionSummaries(entry.revisions),
+      envelope: head,
+      revisions: history.revisions,
+      storageStats: history.storageStats,
     });
   });
 
-  app.put('/api/v1/studio/projects/:kind/:slug/autosave', (req: Request, res: Response) => {
-    // CSRF origin check
+  app.put('/api/v1/studio/projects/:kind/:slug/autosave', async (req: Request, res: Response) => {
     const origin = req.headers.origin;
     const host = req.get('host');
     if (origin && host) {
@@ -454,69 +459,55 @@ export function mountStudioBackendAndWebSockets(
     }
 
     const key = `${kind}:${slug}`;
-    const existing = autosaveStore.get(key);
-    const payloadHash = computeStudioPayloadFingerprint(body.state);
     const isNamed = Boolean(body.isNamedSnapshot);
     const nowIso = new Date().toISOString();
     const actorName = String(body.actorName || 'Kreator VZ').trim().slice(0, 64) || 'Kreator VZ';
     const title = String(body.title || slug).trim().slice(0, 120) || slug;
-    const summaryNote = String(body.summaryNote || '').trim().slice(0, 96);
+    const summaryNote = String(body.summaryNote || '').trim().slice(0, 96) || (isNamed ? 'Snapshot Manual' : 'Autosave');
+    const isRestore = summaryNote.toLowerCase().startsWith('pulihkan');
 
     res.setHeader('Cache-Control', 'private, no-store');
 
-    // Deduplicate identical autosaves unless explicitly creating a named snapshot
-    if (existing && !isNamed && existing.latest.payloadHash === payloadHash) {
-      res.json({
-        ok: true,
-        deduped: true,
-        revision: existing.latest.revision,
-        payloadHash: existing.latest.payloadHash,
-        sizeBytes: existing.latest.sizeBytes,
-        savedAt: existing.latest.savedAt,
-        revisions: toRevisionSummaries(existing.revisions),
-      });
-      return;
-    }
+    const committed = await studioCowStore.commit({
+      entityKey: key,
+      entityKind: kind,
+      payload: body.state,
+      actorSub: null,
+      actorName,
+      summaryNote,
+      isNamedSnapshot: isNamed,
+      isRestore,
+      nowIso,
+    });
 
-    const nextRevision = (existing?.latest.revision || 0) + 1;
+    const revRow = committed.revisionRow;
     const envelope = buildVzStudioCloudEnvelope({
       studioKind: kind,
       projectSlug: slug,
       title,
-      revision: nextRevision,
-      payloadHash,
-      sizeBytes: validation.sizeBytes,
-      savedAt: nowIso,
+      revision: revRow.revision,
+      payloadHash: revRow.baseBlobHash,
+      sizeBytes: revRow.logicalFullBytes || validation.sizeBytes,
+      savedAt: revRow.createdAt,
       actorName,
       state: body.state,
     });
-
-    const revEntry: StoredExpressAutosaveRevision = {
-      revision: nextRevision,
-      payloadHash,
-      sizeBytes: validation.sizeBytes,
-      summaryNote: summaryNote || (isNamed ? 'Snapshot Manual' : 'Autosave'),
-      isNamedSnapshot: isNamed,
-      actorName,
-      savedAt: nowIso,
-      envelope,
-    };
-
-    const nextRevisions = [revEntry, ...(existing?.revisions || [])].slice(0, MAX_AUTOSAVE_REVISIONS_RETAINED);
-    autosaveStore.set(key, { latest: envelope, revisions: nextRevisions });
+    studioHeads.set(key, envelope);
 
     res.json({
       ok: true,
-      deduped: false,
-      revision: nextRevision,
-      payloadHash,
-      sizeBytes: validation.sizeBytes,
-      savedAt: nowIso,
-      revisions: toRevisionSummaries(nextRevisions),
+      deduped: committed.deduped,
+      coalesced: committed.coalesced,
+      revision: revRow.revision,
+      payloadHash: revRow.baseBlobHash,
+      sizeBytes: revRow.logicalFullBytes || validation.sizeBytes,
+      savedAt: revRow.createdAt,
+      revisions: committed.revisions,
+      storageStats: committed.storageStats,
     });
   });
 
-  app.get('/api/v1/studio/projects/:kind/:slug/autosave/revisions/:rev', (req: Request, res: Response) => {
+  app.get('/api/v1/studio/projects/:kind/:slug/autosave/revisions/:rev', async (req: Request, res: Response) => {
     const kind = normalizeAutosaveKind(String(req.params.kind || ''));
     if (!kind) {
       res.status(400).json({ ok: false, error: 'Jenis studio tidak valid.' });
@@ -528,14 +519,26 @@ export function mountStudioBackendAndWebSockets(
       res.status(400).json({ ok: false, error: 'Nomor revisi tidak valid.' });
       return;
     }
-    const entry = autosaveStore.get(`${kind}:${slug}`);
-    const hit = entry?.revisions.find((r) => r.revision === revNum);
+    const key = `${kind}:${slug}`;
     res.setHeader('Cache-Control', 'private, no-store');
-    if (!hit) {
+    const rec = await studioCowStore.reconstruct<Record<string, unknown>>(key, revNum);
+    if (!rec) {
       res.status(404).json({ ok: false, error: 'Revisi snapshot tidak ditemukan.' });
       return;
     }
-    res.json({ ok: true, envelope: hit.envelope });
+    const head = studioHeads.get(key);
+    const envelope = buildVzStudioCloudEnvelope({
+      studioKind: kind,
+      projectSlug: slug,
+      title: head?.title || slug,
+      revision: rec.revisionRow.revision,
+      payloadHash: rec.revisionRow.baseBlobHash,
+      sizeBytes: rec.revisionRow.logicalFullBytes,
+      savedAt: rec.revisionRow.createdAt,
+      actorName: rec.revisionRow.actorName,
+      state: rec.payload,
+    });
+    res.json({ ok: true, envelope });
   });
 
   // ── 2. Headless `media.vz.gay/*` Temp Media Preview & Handoff APIs ──────────
@@ -757,13 +760,14 @@ export function mountStudioBackendAndWebSockets(
     res.json({ ok: true, boards: boardStore });
   });
 
-  app.post('/api/v1/photos/boards', (req: Request, res: Response) => {
+  app.post('/api/v1/photos/boards', async (req: Request, res: Response) => {
     const body = req.body as { title?: string; description?: string };
     const title = (body?.title || '').trim().slice(0, 80);
     if (!title) {
       res.status(400).json({ ok: false, error: 'Judul papan inspirasi wajib diisi.' });
       return;
     }
+    const nowIso = new Date().toISOString();
     const slug = `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'papan'}-${Date.now().toString(36).slice(-4)}`;
     const board: PhotoBoard = {
       id: `board-${crypto.randomBytes(4).toString('hex')}`,
@@ -772,13 +776,49 @@ export function mountStudioBackendAndWebSockets(
       description: (body?.description || 'Papan kurasi visual pribadi di VZ Photo.').trim().slice(0, 200),
       pinIds: [],
       isPublic: true,
-      updatedAt: new Date().toISOString(),
+      updatedAt: nowIso,
     };
     boardStore.unshift(board);
-    res.status(201).json({ ok: true, board });
+    const cowRes = await photoCowStore.commit({
+      entityKey: `board:${board.id}`,
+      entityKind: 'board',
+      payload: board as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: 'Papan dibuat',
+      isNamedSnapshot: true,
+      nowIso,
+    });
+    res.status(201).json({ ok: true, board, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
   });
 
-  app.post('/api/v1/photos/boards/:boardId/pins', (req: Request, res: Response) => {
+  app.patch('/api/v1/photos/boards/:boardId', async (req: Request, res: Response) => {
+    const boardId = String(req.params.boardId || '');
+    const board = boardStore.find((b) => b.id === boardId || b.slug === boardId);
+    if (!board) {
+      res.status(404).json({ ok: false, error: 'Papan tidak ditemukan.' });
+      return;
+    }
+    const body = req.body as { title?: string; description?: string; pinIds?: string[]; summaryNote?: string };
+    const nowIso = new Date().toISOString();
+    if (typeof body?.title === 'string' && body.title.trim()) board.title = body.title.trim().slice(0, 80);
+    if (typeof body?.description === 'string') board.description = body.description.trim().slice(0, 200);
+    if (Array.isArray(body?.pinIds)) board.pinIds = body.pinIds.map(String);
+    board.updatedAt = nowIso;
+
+    const cowRes = await photoCowStore.commit({
+      entityKey: `board:${board.id}`,
+      entityKind: 'board',
+      payload: board as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: String(body?.summaryNote || '').trim().slice(0, 80) || 'Perbarui papan',
+      nowIso,
+    });
+    res.json({ ok: true, board, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
+  });
+
+  app.post('/api/v1/photos/boards/:boardId/pins', async (req: Request, res: Response) => {
     const boardId = String(req.params.boardId || '');
     const body = req.body as { photoId?: string; item?: PhotoItem };
     const board = boardStore.find((b) => b.id === boardId || b.slug === boardId);
@@ -798,7 +838,203 @@ export function mountStudioBackendAndWebSockets(
       board.pinIds.unshift(photoId);
       board.updatedAt = new Date().toISOString();
     }
-    res.json({ ok: true, board });
+    const cowRes = await photoCowStore.commit({
+      entityKey: `board:${board.id}`,
+      entityKind: 'board',
+      payload: board as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: `Tambah pin (${board.pinIds.length} foto)`,
+      nowIso: board.updatedAt,
+    });
+    res.json({ ok: true, board, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
+  });
+
+  app.delete('/api/v1/photos/boards/:boardId/pins/:photoId', async (req: Request, res: Response) => {
+    const boardId = String(req.params.boardId || '');
+    const photoId = String(req.params.photoId || '');
+    const board = boardStore.find((b) => b.id === boardId || b.slug === boardId);
+    if (!board) {
+      res.status(404).json({ ok: false, error: 'Papan tidak ditemukan.' });
+      return;
+    }
+    board.pinIds = board.pinIds.filter((id) => id !== photoId);
+    board.updatedAt = new Date().toISOString();
+    const cowRes = await photoCowStore.commit({
+      entityKey: `board:${board.id}`,
+      entityKind: 'board',
+      payload: board as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: `Hapus pin (${board.pinIds.length} foto)`,
+      nowIso: board.updatedAt,
+    });
+    res.json({ ok: true, board, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
+  });
+
+  app.get('/api/v1/photos/boards/:boardId/versions', (req: Request, res: Response) => {
+    const boardId = String(req.params.boardId || '');
+    const board = boardStore.find((b) => b.id === boardId || b.slug === boardId);
+    if (!board) {
+      res.status(404).json({ ok: false, error: 'Papan tidak ditemukan.' });
+      return;
+    }
+    const history = photoCowStore.listRevisionsAndStats(`board:${board.id}`, 40);
+    res.json({ ok: true, board, revisions: history.revisions, storageStats: history.storageStats });
+  });
+
+  app.post('/api/v1/photos/boards/:boardId/versions', async (req: Request, res: Response) => {
+    const boardId = String(req.params.boardId || '');
+    const board = boardStore.find((b) => b.id === boardId || b.slug === boardId);
+    if (!board) {
+      res.status(404).json({ ok: false, error: 'Papan tidak ditemukan.' });
+      return;
+    }
+    const body = req.body as { summaryNote?: string };
+    const cowRes = await photoCowStore.commit({
+      entityKey: `board:${board.id}`,
+      entityKind: 'board',
+      payload: board as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: String(body?.summaryNote || '').trim().slice(0, 80) || 'Snapshot Manual Papan',
+      isNamedSnapshot: true,
+      nowIso: new Date().toISOString(),
+    });
+    res.json({ ok: true, board, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
+  });
+
+  app.post('/api/v1/photos/boards/:boardId/versions/:rev/restore', async (req: Request, res: Response) => {
+    const boardId = String(req.params.boardId || '');
+    const revNum = Number.parseInt(String(req.params.rev || ''), 10);
+    const board = boardStore.find((b) => b.id === boardId || b.slug === boardId);
+    if (!board || !Number.isFinite(revNum)) {
+      res.status(404).json({ ok: false, error: 'Papan atau revisi tidak ditemukan.' });
+      return;
+    }
+    const rec = await photoCowStore.reconstruct<Record<string, unknown>>(`board:${board.id}`, revNum);
+    if (!rec) {
+      res.status(404).json({ ok: false, error: 'Versi papan tidak ditemukan.' });
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    if (typeof rec.payload.title === 'string') board.title = rec.payload.title;
+    if (typeof rec.payload.description === 'string') board.description = rec.payload.description;
+    if (Array.isArray(rec.payload.pinIds)) board.pinIds = rec.payload.pinIds.map(String);
+    if (typeof rec.payload.isPublic === 'boolean') board.isPublic = rec.payload.isPublic;
+    board.updatedAt = nowIso;
+
+    const cowRes = await photoCowStore.commit({
+      entityKey: `board:${board.id}`,
+      entityKind: 'board',
+      payload: board as unknown as Record<string, unknown>,
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: `Pulihkan dari v${revNum}`,
+      isNamedSnapshot: true,
+      isRestore: true,
+      nowIso,
+    });
+    res.json({ ok: true, board, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
+  });
+
+  app.patch('/api/v1/photos/:photoId', async (req: Request, res: Response) => {
+    const photoId = String(req.params.photoId || '');
+    const item = photoStore.find((p) => p.id === photoId || p.slug === photoId);
+    if (!item) {
+      res.status(404).json({ ok: false, error: 'Foto tidak ditemukan.' });
+      return;
+    }
+    // Ensure baseline v1 metadata exists before first edit
+    const existingHist = photoCowStore.listRevisionsAndStats(`photo_meta:${item.id}`, 1);
+    if (existingHist.revisions.length === 0) {
+      await photoCowStore.commit({
+        entityKey: `photo_meta:${item.id}`,
+        entityKind: 'photo_meta',
+        payload: {
+          id: item.id,
+          title: item.title,
+          description: item.description,
+          category: item.category,
+          tags: item.tags,
+        },
+        actorSub: null,
+        actorName: item.authorName,
+        summaryNote: 'Metadata awal',
+        nowIso: item.createdAt,
+      });
+    }
+
+    const body = req.body as { title?: string; description?: string; category?: string; tags?: string[]; summaryNote?: string };
+    if (typeof body?.title === 'string' && body.title.trim()) item.title = body.title.trim().slice(0, 100);
+    if (typeof body?.description === 'string') item.description = body.description.trim().slice(0, 300);
+    if (typeof body?.category === 'string' && body.category.trim()) item.category = body.category.trim().slice(0, 40);
+    if (Array.isArray(body?.tags)) {
+      item.tags = body.tags.map((t) => String(t).trim()).filter(Boolean).slice(0, 12);
+    }
+
+    const cowRes = await photoCowStore.commit({
+      entityKey: `photo_meta:${item.id}`,
+      entityKind: 'photo_meta',
+      payload: {
+        id: item.id,
+        title: item.title,
+        description: item.description,
+        category: item.category,
+        tags: item.tags,
+      },
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: String(body?.summaryNote || '').trim().slice(0, 80) || 'Sunting info foto',
+      nowIso: new Date().toISOString(),
+    });
+    res.json({ ok: true, item, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
+  });
+
+  app.get('/api/v1/photos/:photoId/versions', (req: Request, res: Response) => {
+    const photoId = String(req.params.photoId || '');
+    const item = photoStore.find((p) => p.id === photoId || p.slug === photoId);
+    const idKey = item?.id || photoId;
+    const history = photoCowStore.listRevisionsAndStats(`photo_meta:${idKey}`, 40);
+    res.json({ ok: true, revisions: history.revisions, storageStats: history.storageStats });
+  });
+
+  app.post('/api/v1/photos/:photoId/versions/:rev/restore', async (req: Request, res: Response) => {
+    const photoId = String(req.params.photoId || '');
+    const revNum = Number.parseInt(String(req.params.rev || ''), 10);
+    const item = photoStore.find((p) => p.id === photoId || p.slug === photoId);
+    if (!item || !Number.isFinite(revNum)) {
+      res.status(404).json({ ok: false, error: 'Foto atau revisi tidak ditemukan.' });
+      return;
+    }
+    const rec = await photoCowStore.reconstruct<Record<string, unknown>>(`photo_meta:${item.id}`, revNum);
+    if (!rec) {
+      res.status(404).json({ ok: false, error: 'Versi metadata foto tidak ditemukan.' });
+      return;
+    }
+    if (typeof rec.payload.title === 'string') item.title = rec.payload.title;
+    if (typeof rec.payload.description === 'string') item.description = rec.payload.description;
+    if (typeof rec.payload.category === 'string') item.category = rec.payload.category;
+    if (Array.isArray(rec.payload.tags)) item.tags = rec.payload.tags.map(String);
+
+    const cowRes = await photoCowStore.commit({
+      entityKey: `photo_meta:${item.id}`,
+      entityKind: 'photo_meta',
+      payload: {
+        id: item.id,
+        title: item.title,
+        description: item.description,
+        category: item.category,
+        tags: item.tags,
+      },
+      actorSub: null,
+      actorName: 'Kreator VZ',
+      summaryNote: `Pulihkan info dari v${revNum}`,
+      isNamedSnapshot: true,
+      isRestore: true,
+      nowIso: new Date().toISOString(),
+    });
+    res.json({ ok: true, item, revisions: cowRes.revisions, storageStats: cowRes.storageStats });
   });
 
   // Multi-source Internet Photo Search API (Pinterest + Wikimedia + Openverse + Community)

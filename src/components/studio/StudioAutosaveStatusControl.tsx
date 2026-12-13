@@ -224,9 +224,18 @@ export const StudioAutosaveStatusControl: React.FC<StudioAutosaveStatusControlPr
 
           {/* Revision History */}
           <div className="border-t border-slate-100 dark:border-[#1E232E] pt-3 space-y-2">
-            <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-              {isId ? 'Riwayat Versi Cloud' : 'Cloud Version History'} ({autosave.revisions.length})
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
+                {isId ? 'Riwayat Versi Cloud' : 'Cloud Version History'} ({autosave.revisions.length})
+              </p>
+              {autosave.storageStats && autosave.storageStats.savedPercent > 0 && (
+                <span className="text-[10px] font-medium text-emerald-700 dark:text-emerald-400 tabular-nums">
+                  {isId
+                    ? `Hemat ${autosave.storageStats.savedPercent}% ruang`
+                    : `${autosave.storageStats.savedPercent}% space saved`}
+                </span>
+              )}
+            </div>
             {autosave.revisions.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {isId
@@ -248,11 +257,20 @@ export const StudioAutosaveStatusControl: React.FC<StudioAutosaveStatusControlPr
                             v{rev.revision}
                           </span>
                           <span className="text-[11px] text-slate-700 dark:text-slate-200 truncate">
-                            {rev.summaryNote || (rev.isNamedSnapshot ? 'Snapshot' : isId ? 'Autosave' : 'Autosave')}
+                            {rev.summaryNote || (rev.isNamedSnapshot ? 'Snapshot' : 'Autosave')}
                           </span>
+                          {rev.storageTier === 'r2_cold' && (
+                            <span className="text-[10px] font-medium text-slate-500 dark:text-slate-400 shrink-0">
+                              · {isId ? 'Arsip' : 'Archived'}
+                            </span>
+                          )}
                         </div>
                         <p className="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
-                          {formatShortTime(rev.savedAt)} · {formatKb(rev.sizeBytes)} · {rev.actorName}
+                          {formatShortTime(rev.savedAt)} ·{' '}
+                          {rev.strategy === 'cow_delta' && typeof rev.deltaBytes === 'number' && rev.deltaBytes > 0
+                            ? `${isId ? 'Ubah' : 'Diff'} ${formatKb(rev.deltaBytes)}`
+                            : formatKb(rev.sizeBytes)}{' '}
+                          · {rev.actorName}
                         </p>
                       </div>
                       {!isCurrent && canEdit ? (

@@ -197,6 +197,20 @@ export interface MultimediaProjectState {
 
 export type StudioAutosaveKind = 'multimedia' | 'design' | 'mixer';
 
+export type CowRevisionStrategy = 'cow_keyframe' | 'cow_delta' | 'cow_symlink';
+export type CowStorageTier = 'd1_hot' | 'r2_cold';
+
+export interface CowStorageStats {
+  totalRevisions: number;
+  hotRevisions: number;
+  coldRevisions: number;
+  uniqueBlobs: number;
+  logicalFullBytes: number;
+  storedBytes: number;
+  savedBytes: number;
+  savedPercent: number;
+}
+
 export interface StudioAutosaveRevisionSummary {
   revision: number;
   payloadHash: string;
@@ -205,6 +219,11 @@ export interface StudioAutosaveRevisionSummary {
   isNamedSnapshot: boolean;
   actorName: string;
   savedAt: string;
+  strategy?: CowRevisionStrategy;
+  storageTier?: CowStorageTier;
+  changedKeys?: string[];
+  deltaBytes?: number;
+  coalesced?: boolean;
 }
 
 export interface StudioAutosaveEnvelope {

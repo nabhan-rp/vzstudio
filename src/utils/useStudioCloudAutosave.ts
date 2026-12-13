@@ -9,6 +9,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CowStorageStats,
   StudioAutosaveKind,
   StudioAutosaveRevisionSummary,
 } from '../types/studio';
@@ -48,6 +49,7 @@ export interface UseStudioCloudAutosaveHandle {
   lastSavedAt: string | null;
   lastSizeBytes: number;
   revisions: StudioAutosaveRevisionSummary[];
+  storageStats: CowStorageStats | null;
   errorMessage: string | null;
   isDirty: boolean;
   saveNow: (options?: { summaryNote?: string; isNamedSnapshot?: boolean }) => Promise<boolean>;
@@ -97,6 +99,7 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [lastSizeBytes, setLastSizeBytes] = useState<number>(0);
   const [revisions, setRevisions] = useState<StudioAutosaveRevisionSummary[]>([]);
+  const [storageStats, setStorageStats] = useState<CowStorageStats | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const hydratedRef = useRef(false);
@@ -191,6 +194,9 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
         if (Array.isArray(json.revisions)) {
           setRevisions(json.revisions);
         }
+        if (json.storageStats) {
+          setStorageStats(json.storageStats);
+        }
 
         if (!ack.hasPendingLocalEdits) {
           lastSavedHashRef.current = ack.payloadHash;
@@ -255,6 +261,7 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
 
         if (res.ok && json?.ok) {
           setRevisions(Array.isArray(json.revisions) ? json.revisions : []);
+          if (json.storageStats) setStorageStats(json.storageStats);
           const cloudEnv = json.found ? json.envelope : null;
 
           if (cloudEnv && cloudEnv.state) {
@@ -454,6 +461,7 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
     lastSavedAt,
     lastSizeBytes,
     revisions,
+    storageStats,
     errorMessage,
     isDirty,
     saveNow,

@@ -1,11 +1,10 @@
 -- =============================================================================
--- VZ Media Studio (studio.vz.gay · media.vz.gay · photo.vz.gay) — D1 Schema
--- Shared across the 6 monorepo Cloudflare Workers (vzstudio, vzstudio-multimedia,
--- vzstudio-design, vzstudio-mixer, vzmedia, vzphotos).
--- Temporary media objects stay in R2 (`vz-media-temp`) with 1h–3h TTL;
--- permanent project storage lives in user BYOS (Google Drive, Nextcloud, S3, etc.).
+-- VZ Media Studio (studio.vz.gay · media.vz.gay) — Studio D1 Schema (`STUDIO_DB`)
+-- Domain-isolated from photo.vz.gay (`PHOTOS_DB`).
+-- Also auto-bootstrapped idempotently at runtime via Auto-DDL on primary & shard DBs.
 -- =============================================================================
 
+-- Legacy single-table collab compatibility (retained cleanly for fallback reads)
 CREATE TABLE IF NOT EXISTS studio_collab_rooms (
   room_slug TEXT PRIMARY KEY,
   studio_kind TEXT NOT NULL CHECK (studio_kind IN ('design', 'multimedia', 'mixer', 'board')),
@@ -17,10 +16,10 @@ CREATE TABLE IF NOT EXISTS studio_collab_rooms (
   created_at TEXT NOT NULL
 );
 
--- Unified Real-Time Collaborative Rooms across Studio (Desain/Multimedia/Mixer) & VZ Photo Boards
+-- Real-Time Collaborative Rooms for Studio (Desain · Multimedia · Mixer)
 CREATE TABLE IF NOT EXISTS collab_rooms (
   room_key TEXT PRIMARY KEY,
-  surface TEXT NOT NULL CHECK (surface IN ('studio', 'photo')),
+  surface TEXT NOT NULL DEFAULT 'studio' CHECK (surface IN ('studio', 'photo')),
   room_kind TEXT NOT NULL CHECK (room_kind IN ('design', 'multimedia', 'mixer', 'board')),
   room_slug TEXT NOT NULL,
   title TEXT NOT NULL,
@@ -38,7 +37,6 @@ CREATE TABLE IF NOT EXISTS collab_rooms (
 CREATE INDEX IF NOT EXISTS idx_collab_rooms_owner ON collab_rooms(owner_sub, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_collab_rooms_surface_slug ON collab_rooms(surface, room_kind, room_slug);
 
--- Hybrid VZ Desk × NurDB User Roles + Granular Permissions per Room
 CREATE TABLE IF NOT EXISTS collab_room_members (
   id TEXT PRIMARY KEY,
   room_key TEXT NOT NULL,
@@ -56,7 +54,6 @@ CREATE TABLE IF NOT EXISTS collab_room_members (
 );
 CREATE INDEX IF NOT EXISTS idx_collab_members_email ON collab_room_members(member_email, room_key);
 
--- Role Links (Secret Unlisted Share Links with Viewer/Commenter/Editor Role, Expiry & Rotation)
 CREATE TABLE IF NOT EXISTS collab_room_links (
   id TEXT PRIMARY KEY,
   room_key TEXT NOT NULL,
@@ -73,7 +70,6 @@ CREATE TABLE IF NOT EXISTS collab_room_links (
 CREATE INDEX IF NOT EXISTS idx_collab_links_room ON collab_room_links(room_key, revoked_at);
 CREATE INDEX IF NOT EXISTS idx_collab_links_token ON collab_room_links(token);
 
--- Anchored Comments (Canvas XY / Timeline Timecode / Mixer Deck / Photo Board Pin)
 CREATE TABLE IF NOT EXISTS collab_room_comments (
   id TEXT PRIMARY KEY,
   room_key TEXT NOT NULL,
@@ -91,7 +87,6 @@ CREATE TABLE IF NOT EXISTS collab_room_comments (
 );
 CREATE INDEX IF NOT EXISTS idx_collab_comments_room ON collab_room_comments(room_key, created_at DESC);
 
--- Chronological Room Activity Log
 CREATE TABLE IF NOT EXISTS collab_room_activity (
   id TEXT PRIMARY KEY,
   room_key TEXT NOT NULL,
@@ -104,6 +99,7 @@ CREATE TABLE IF NOT EXISTS collab_room_activity (
 );
 CREATE INDEX IF NOT EXISTS idx_collab_activity_room ON collab_room_activity(room_key, created_at DESC);
 
+-- Headless `media.vz.gay` Ephemeral Media & `video.vz.gay` Handoff Registry
 CREATE TABLE IF NOT EXISTS media_temp_objects (
   token TEXT PRIMARY KEY,
   r2_key TEXT NOT NULL,
@@ -116,56 +112,6 @@ CREATE TABLE IF NOT EXISTS media_temp_objects (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_media_temp_expires ON media_temp_objects(expires_at);
-
-CREATE TABLE IF NOT EXISTS photo_items (
-  id TEXT PRIMARY KEY,
-  slug TEXT UNIQUE NOT NULL,
-  title TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  r2_key TEXT,
-  image_url TEXT NOT NULL,
-  thumbnail_url TEXT NOT NULL,
-  width INTEGER NOT NULL DEFAULT 1200,
-  height INTEGER NOT NULL DEFAULT 900,
-  format TEXT NOT NULL DEFAULT 'WEBP',
-  size_bytes INTEGER NOT NULL DEFAULT 0,
-  category TEXT NOT NULL DEFAULT 'Umum',
-  tags_json TEXT NOT NULL DEFAULT '[]',
-  author_name TEXT NOT NULL DEFAULT 'Kreator VZ',
-  author_handle TEXT NOT NULL DEFAULT '@kreator',
-  owner_sub TEXT,
-  source TEXT NOT NULL DEFAULT 'community',
-  source_page_url TEXT,
-  exif_summary TEXT,
-  dominant_color TEXT NOT NULL DEFAULT '#1E293B',
-  likes INTEGER NOT NULL DEFAULT 0,
-  saves INTEGER NOT NULL DEFAULT 0,
-  is_temporary_host INTEGER NOT NULL DEFAULT 0,
-  expires_at TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_photo_items_created ON photo_items(created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_photo_items_category ON photo_items(category);
-
-CREATE TABLE IF NOT EXISTS photo_boards (
-  id TEXT PRIMARY KEY,
-  slug TEXT UNIQUE NOT NULL,
-  title TEXT NOT NULL,
-  description TEXT NOT NULL DEFAULT '',
-  owner_sub TEXT,
-  is_public INTEGER NOT NULL DEFAULT 1,
-  updated_at TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS photo_board_pins (
-  board_id TEXT NOT NULL,
-  photo_id TEXT NOT NULL,
-  pinned_at TEXT NOT NULL,
-  PRIMARY KEY (board_id, photo_id),
-  FOREIGN KEY (board_id) REFERENCES photo_boards(id) ON DELETE CASCADE,
-  FOREIGN KEY (photo_id) REFERENCES photo_items(id) ON DELETE CASCADE
-);
 
 CREATE TABLE IF NOT EXISTS video_handoff_jobs (
   handoff_id TEXT PRIMARY KEY,
@@ -182,7 +128,7 @@ CREATE TABLE IF NOT EXISTS video_handoff_jobs (
   created_at TEXT NOT NULL
 );
 
--- Cloud Autosave Snapshots (`.vzstudio` format v1) modeled after VZ Desk hot revisions
+-- Studio `.vzstudio` Cloud Autosave Head Pointers
 CREATE TABLE IF NOT EXISTS studio_project_autosaves (
   project_key TEXT PRIMARY KEY,
   studio_kind TEXT NOT NULL CHECK (studio_kind IN ('multimedia', 'design', 'mixer')),
@@ -190,6 +136,8 @@ CREATE TABLE IF NOT EXISTS studio_project_autosaves (
   title TEXT NOT NULL,
   format_version TEXT NOT NULL DEFAULT 'vzstudio/v1',
   revision INTEGER NOT NULL DEFAULT 1,
+  master_id TEXT NOT NULL DEFAULT '',
+  latest_rev_id TEXT NOT NULL DEFAULT '',
   payload_hash TEXT NOT NULL,
   size_bytes INTEGER NOT NULL DEFAULT 0,
   payload_json TEXT NOT NULL,
@@ -201,21 +149,50 @@ CREATE TABLE IF NOT EXISTS studio_project_autosaves (
 CREATE INDEX IF NOT EXISTS idx_studio_autosaves_kind_slug
   ON studio_project_autosaves(studio_kind, project_slug, updated_at DESC);
 
-CREATE TABLE IF NOT EXISTS studio_project_autosave_revisions (
-  id TEXT PRIMARY KEY,
-  project_key TEXT NOT NULL,
+-- Content-Addressed CoW Master Blobs (SHA-256 Deduplicated + R2 Cold Gzip Archive)
+CREATE TABLE IF NOT EXISTS cow_master_blobs (
+  blob_hash TEXT PRIMARY KEY,
+  entity_domain TEXT NOT NULL DEFAULT 'studio',
+  owner_sub TEXT,
+  encoding TEXT NOT NULL DEFAULT 'json',
+  payload_text TEXT,
+  byte_size INTEGER NOT NULL DEFAULT 0,
+  ref_count INTEGER NOT NULL DEFAULT 1,
+  storage_tier TEXT NOT NULL DEFAULT 'd1_hot' CHECK (storage_tier IN ('d1_hot', 'r2_cold')),
+  archive_r2_key TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cow_blobs_tier ON cow_master_blobs(storage_tier, created_at DESC);
+
+-- Incremental Btrfs-Style Copy-on-Write Delta Chain (Hot D1 + Cold R2 Gzip Beyond Window 15)
+CREATE TABLE IF NOT EXISTS cow_revision_deltas (
+  rev_id TEXT PRIMARY KEY,
+  master_id TEXT NOT NULL,
+  entity_key TEXT NOT NULL,
+  entity_kind TEXT NOT NULL,
   revision INTEGER NOT NULL,
-  payload_hash TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL DEFAULT 0,
+  base_blob_hash TEXT NOT NULL,
+  parent_rev_id TEXT,
+  chain_depth INTEGER NOT NULL DEFAULT 0,
+  strategy TEXT NOT NULL CHECK (strategy IN ('cow_keyframe', 'cow_delta', 'cow_symlink')),
+  delta_json TEXT NOT NULL DEFAULT '[]',
+  changed_keys_json TEXT NOT NULL DEFAULT '[]',
+  delta_bytes INTEGER NOT NULL DEFAULT 0,
+  logical_full_bytes INTEGER NOT NULL DEFAULT 0,
   summary_note TEXT NOT NULL DEFAULT '',
   is_named_snapshot INTEGER NOT NULL DEFAULT 0,
-  payload_json TEXT NOT NULL,
+  is_restore INTEGER NOT NULL DEFAULT 0,
   actor_sub TEXT,
   actor_name TEXT NOT NULL DEFAULT 'Kreator VZ',
-  saved_at TEXT NOT NULL,
-  UNIQUE (project_key, revision),
-  FOREIGN KEY (project_key) REFERENCES studio_project_autosaves(project_key) ON DELETE CASCADE
+  session_started_at TEXT NOT NULL,
+  storage_tier TEXT NOT NULL DEFAULT 'd1_hot' CHECK (storage_tier IN ('d1_hot', 'r2_cold')),
+  archive_r2_key TEXT,
+  created_at TEXT NOT NULL,
+  UNIQUE (entity_key, revision)
 );
-CREATE INDEX IF NOT EXISTS idx_studio_autosave_revs_project
-  ON studio_project_autosave_revisions(project_key, revision DESC);
-
+CREATE INDEX IF NOT EXISTS idx_cow_deltas_entity_rev
+  ON cow_revision_deltas(entity_key, revision DESC);
+CREATE INDEX IF NOT EXISTS idx_cow_deltas_tier_rev
+  ON cow_revision_deltas(entity_key, storage_tier, revision DESC);
+CREATE INDEX IF NOT EXISTS idx_cow_deltas_base_blob
+  ON cow_revision_deltas(base_blob_hash);

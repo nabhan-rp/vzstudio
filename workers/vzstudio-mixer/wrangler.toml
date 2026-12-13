@@ -19,6 +19,16 @@ binding = "STUDIO_DB"
 database_name = "vz-studio-db"
 database_id = "replace-with-d1-id"
 
+# Optional Future Expansion Shards (Auto-DDL initializes automatically when bound):
+# [[d1_databases]]
+# binding = "DB_MIXER"
+# database_name = "vz-studio-mixer-db"
+# database_id = "replace-with-mixer-d1-id"
+# [[d1_databases]]
+# binding = "DB_AUTOSAVE"
+# database_name = "vz-studio-autosave-db"
+# database_id = "replace-with-autosave-d1-id"
+
 [[kv_namespaces]]
 binding = "STUDIO_KV"
 id = "replace-with-kv-id"

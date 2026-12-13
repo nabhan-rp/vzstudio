@@ -47,6 +47,11 @@ import {
   verifyMutationCsrfGuard,
   verifyVzAccountsBearerToken,
 } from '../../src/utils/vzAuthVerify';
+import {
+  ensureDomainShardSchema,
+  resolveCollabDbPair,
+  type D1DatabaseLike,
+} from './d1ShardRouter';
 import type { StudioWorkerEnv } from './studioWorkerRuntime';
 
 const LOCK_TTL_MS = 30_000;
@@ -108,7 +113,9 @@ async function loadOrSeedD1Room(
   const roomKey = buildCanonicalRoomKey(surface, kind, cleanSlug);
   const now = new Date().toISOString();
 
-  if (!env.STUDIO_DB) {
+  const shard = resolveCollabDbPair(env, kind);
+  const db = shard.primary || shard.fallback;
+  if (!db) {
     return {
       room: {
         roomKey,
@@ -130,8 +137,9 @@ async function loadOrSeedD1Room(
       activity: [],
     };
   }
+  await ensureDomainShardSchema(db, surface);
 
-  let row = await env.STUDIO_DB.prepare(
+  let row = await db.prepare(
     `SELECT room_key, surface, room_kind, room_slug, title, visibility, owner_sub, owner_email, owner_name, revision, created_at, updated_at
      FROM collab_rooms WHERE room_key = ?`
   )
@@ -143,7 +151,7 @@ async function loadOrSeedD1Room(
     const ownerEmail = caller.isAuthenticated ? caller.email : null;
     const ownerName = caller.isAuthenticated ? caller.name || caller.email : null;
     const title = defaultTitleForRoom(kind, cleanSlug);
-    await env.STUDIO_DB.prepare(
+    await db.prepare(
       `INSERT OR IGNORE INTO collab_rooms
         (room_key, surface, room_kind, room_slug, title, visibility, owner_sub, owner_email, owner_name, revision, state_json, updated_at, created_at)
        VALUES (?, ?, ?, ?, ?, 'unlisted', ?, ?, ?, 1, '{}', ?, ?)`
@@ -153,7 +161,7 @@ async function loadOrSeedD1Room(
 
     const defaultToken = generateSecureLinkToken(24);
     const linkId = `lnk_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    await env.STUDIO_DB.prepare(
+    await db.prepare(
       `INSERT OR IGNORE INTO collab_room_links
         (id, room_key, token, label, link_role, allow_guest, expires_at, revoked_at, created_by_sub, created_at)
        VALUES (?, ?, ?, 'Tautan Kolaborasi Utama', 'editor', 1, NULL, NULL, ?, ?)`
@@ -176,7 +184,7 @@ async function loadOrSeedD1Room(
       updated_at: now,
     };
   } else if (!row.owner_sub && !row.owner_email && caller.isAuthenticated) {
-    await env.STUDIO_DB.prepare(
+    await db.prepare(
       `UPDATE collab_rooms SET owner_sub = ?, owner_email = ?, owner_name = ?, updated_at = ? WHERE room_key = ?`
     )
       .bind(caller.sub, caller.email, caller.name || caller.email, now, roomKey)
@@ -187,25 +195,25 @@ async function loadOrSeedD1Room(
   }
 
   const [membersRes, linksRes, commentsRes, activityRes] = await Promise.all([
-    env.STUDIO_DB.prepare(
+    db.prepare(
       `SELECT id, room_key, member_email, member_sub, display_name, role, permissions_json, invited_by_sub, invited_by_email, created_at, updated_at
        FROM collab_room_members WHERE room_key = ? ORDER BY created_at ASC`
     )
       .bind(roomKey)
       .all<Record<string, unknown>>(),
-    env.STUDIO_DB.prepare(
+    db.prepare(
       `SELECT id, room_key, token, label, link_role, allow_guest, expires_at, revoked_at, created_by_sub, created_at
        FROM collab_room_links WHERE room_key = ? ORDER BY created_at DESC`
     )
       .bind(roomKey)
       .all<Record<string, unknown>>(),
-    env.STUDIO_DB.prepare(
+    db.prepare(
       `SELECT id, room_key, anchor_json, body, author_sub, author_name, author_role, author_color, resolved, resolved_by, created_at, updated_at
        FROM collab_room_comments WHERE room_key = ? ORDER BY created_at DESC LIMIT 100`
     )
       .bind(roomKey)
       .all<Record<string, unknown>>(),
-    env.STUDIO_DB.prepare(
+    db.prepare(
       `SELECT id, room_key, actor_name, actor_role, action, summary, created_at
        FROM collab_room_activity WHERE room_key = ? ORDER BY created_at DESC LIMIT 50`
     )
@@ -307,6 +315,7 @@ async function loadOrSeedD1Room(
 
 async function logD1Activity(
   env: StudioWorkerEnv,
+  db: D1DatabaseLike | null,
   roomKey: string,
   actorName: string,
   actorRole: CollabUserRole | 'system',
@@ -322,8 +331,8 @@ async function logD1Activity(
     summary: summary.slice(0, 220),
     createdAt: new Date().toISOString(),
   };
-  if (env.STUDIO_DB) {
-    await env.STUDIO_DB.prepare(
+  if (db) {
+    await db.prepare(
       `INSERT INTO collab_room_activity (id, room_key, actor_name, actor_role, action, summary, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
@@ -387,6 +396,11 @@ export async function handleWorkerCollabRoutes(
   const slug = normalizeCollabSlug(decodeURIComponent(match[2]));
   const subPath = match[3] || '';
   const caller = await resolveWorkerCaller(request, env, kind);
+  const shard = resolveCollabDbPair(env, kind);
+  const db = shard.primary || shard.fallback;
+  if (db) {
+    await ensureDomainShardSchema(db, resolveSurfaceForKind(kind));
+  }
   const state = await loadOrSeedD1Room(env, kind, slug, caller);
 
   // GET room state + access
@@ -528,8 +542,8 @@ export async function handleWorkerCollabRoutes(
     const nextTitle =
       typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 120) : state.room.title;
     const now = new Date().toISOString();
-    if (env.STUDIO_DB) {
-      await env.STUDIO_DB.prepare(
+    if (db) {
+      await db.prepare(
         `UPDATE collab_rooms SET visibility = ?, title = ?, updated_at = ? WHERE room_key = ?`
       )
         .bind(nextVis, nextTitle, now, state.room.roomKey)
@@ -540,6 +554,7 @@ export async function handleWorkerCollabRoutes(
     state.room.updatedAt = now;
     await logD1Activity(
       env,
+      db,
       state.room.roomKey,
       caller.name || caller.email || 'Admin',
       access.role || 'admin',
@@ -580,8 +595,8 @@ export async function handleWorkerCollabRoutes(
     const permissions = sanitizePermissionsForRole(role, requestedPerms, false);
     const now = new Date().toISOString();
     const id = `mem_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
-    if (env.STUDIO_DB) {
-      await env.STUDIO_DB.prepare(
+    if (db) {
+      await db.prepare(
         `INSERT INTO collab_room_members
           (id, room_key, member_email, member_sub, display_name, role, permissions_json, invited_by_sub, invited_by_email, created_at, updated_at)
          VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?)
@@ -596,6 +611,7 @@ export async function handleWorkerCollabRoutes(
     }
     await logD1Activity(
       env,
+      db,
       state.room.roomKey,
       caller.name || caller.email || 'Admin',
       access.role || 'admin',
@@ -635,8 +651,8 @@ export async function handleWorkerCollabRoutes(
         ? sanitizePermissionsForRole(nextRole, body.permissions.filter((p): p is string => typeof p === 'string'), false)
         : sanitizePermissionsForRole(nextRole, ROLE_DEFAULT_PERMISSIONS[nextRole], false);
       const now = new Date().toISOString();
-      if (env.STUDIO_DB) {
-        await env.STUDIO_DB.prepare(
+      if (db) {
+        await db.prepare(
           `UPDATE collab_room_members SET role = ?, permissions_json = ?, updated_at = ? WHERE id = ? AND room_key = ?`
         )
           .bind(nextRole, JSON.stringify(nextPerms), now, memberId, state.room.roomKey)
@@ -644,6 +660,7 @@ export async function handleWorkerCollabRoutes(
       }
       await logD1Activity(
         env,
+        db,
         state.room.roomKey,
         caller.name || caller.email || 'Admin',
         access.role || 'admin',
@@ -655,13 +672,14 @@ export async function handleWorkerCollabRoutes(
     }
 
     if (request.method === 'DELETE') {
-      if (env.STUDIO_DB) {
-        await env.STUDIO_DB.prepare(`DELETE FROM collab_room_members WHERE id = ? AND room_key = ?`)
+      if (db) {
+        await db.prepare(`DELETE FROM collab_room_members WHERE id = ? AND room_key = ?`)
           .bind(memberId, state.room.roomKey)
           .run();
       }
       await logD1Activity(
         env,
+        db,
         state.room.roomKey,
         caller.name || caller.email || 'Admin',
         access.role || 'admin',
@@ -699,8 +717,8 @@ export async function handleWorkerCollabRoutes(
     const id = `lnk_${crypto.randomUUID().replace(/-/g, '').slice(0, 12)}`;
     const token = generateSecureLinkToken(24);
     const expiresAt = expiresInHours ? new Date(now.getTime() + expiresInHours * 3600_000).toISOString() : null;
-    if (env.STUDIO_DB) {
-      await env.STUDIO_DB.prepare(
+    if (db) {
+      await db.prepare(
         `INSERT INTO collab_room_links
           (id, room_key, token, label, link_role, allow_guest, expires_at, revoked_at, created_by_sub, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`
@@ -710,6 +728,7 @@ export async function handleWorkerCollabRoutes(
     }
     await logD1Activity(
       env,
+      db,
       state.room.roomKey,
       caller.name || caller.email || 'Admin',
       access.role || 'admin',
@@ -744,8 +763,8 @@ export async function handleWorkerCollabRoutes(
           : existing.linkRole;
       const nextToken = body.rotate === true ? generateSecureLinkToken(24) : existing.token;
       const nextAllowGuest = typeof body.allowGuest === 'boolean' ? body.allowGuest : existing.allowGuest;
-      if (env.STUDIO_DB) {
-        await env.STUDIO_DB.prepare(
+      if (db) {
+        await db.prepare(
           `UPDATE collab_room_links SET link_role = ?, token = ?, allow_guest = ? WHERE id = ? AND room_key = ?`
         )
           .bind(nextRole, nextToken, nextAllowGuest ? 1 : 0, linkId, state.room.roomKey)
@@ -753,6 +772,7 @@ export async function handleWorkerCollabRoutes(
       }
       await logD1Activity(
         env,
+        db,
         state.room.roomKey,
         caller.name || caller.email || 'Admin',
         access.role || 'admin',
@@ -764,13 +784,14 @@ export async function handleWorkerCollabRoutes(
     }
 
     if (request.method === 'DELETE') {
-      if (env.STUDIO_DB) {
-        await env.STUDIO_DB.prepare(`UPDATE collab_room_links SET revoked_at = ? WHERE id = ? AND room_key = ?`)
+      if (db) {
+        await db.prepare(`UPDATE collab_room_links SET revoked_at = ? WHERE id = ? AND room_key = ?`)
           .bind(new Date().toISOString(), linkId, state.room.roomKey)
           .run();
       }
       await logD1Activity(
         env,
+        db,
         state.room.roomKey,
         caller.name || caller.email || 'Admin',
         access.role || 'admin',
@@ -820,8 +841,8 @@ export async function handleWorkerCollabRoutes(
       createdAt: now,
       updatedAt: now,
     };
-    if (env.STUDIO_DB) {
-      await env.STUDIO_DB.prepare(
+    if (db) {
+      await db.prepare(
         `INSERT INTO collab_room_comments
           (id, room_key, anchor_json, body, author_sub, author_name, author_role, author_color, resolved, resolved_by, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)`
@@ -843,6 +864,7 @@ export async function handleWorkerCollabRoutes(
     await notifyDoBroadcast(env, state.room.roomKey, { type: 'comment:created', comment });
     await logD1Activity(
       env,
+      db,
       state.room.roomKey,
       authorName,
       access.role || 'commenter',
@@ -876,8 +898,8 @@ export async function handleWorkerCollabRoutes(
         ? caller.name || caller.email || 'Pengguna VZ'
         : sanitizeGuestDisplayName(body.guestName) || 'Tamu';
       const now = new Date().toISOString();
-      if (env.STUDIO_DB) {
-        await env.STUDIO_DB.prepare(
+      if (db) {
+        await db.prepare(
           `UPDATE collab_room_comments SET resolved = ?, resolved_by = ?, updated_at = ? WHERE id = ? AND room_key = ?`
         )
           .bind(resolved ? 1 : 0, resolved ? actorName : null, now, commentId, state.room.roomKey)
@@ -895,8 +917,8 @@ export async function handleWorkerCollabRoutes(
       if (!isAuthor && !hasCollabPermission(access.permissions, 'iam.manage')) {
         return Response.json({ ok: false, error: 'Tidak berwenang menghapus komentar.' }, { status: 403 });
       }
-      if (env.STUDIO_DB) {
-        await env.STUDIO_DB.prepare(`DELETE FROM collab_room_comments WHERE id = ? AND room_key = ?`)
+      if (db) {
+        await db.prepare(`DELETE FROM collab_room_comments WHERE id = ? AND room_key = ?`)
           .bind(commentId, state.room.roomKey)
           .run();
       }

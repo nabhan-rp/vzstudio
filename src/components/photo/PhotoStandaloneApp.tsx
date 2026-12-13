@@ -8,13 +8,17 @@ import {
   FolderPlus,
   Globe,
   Heart,
+  History,
   Image as ImageIcon,
   Lock,
   MessageSquare,
   Moon,
+  Pencil,
   Plus,
+  RotateCcw,
   Search,
   Sun,
+  Trash2,
   Upload,
   UserCheck,
   UserRound,
@@ -24,10 +28,12 @@ import QRCode from 'qrcode';
 import { INITIAL_PHOTO_BOARDS, INITIAL_VZ_PHOTOS, STUDIO_UI_COPY } from '../../data/studioCatalog';
 import type { AuthSessionUser, Language, ThemeMode } from '../../types/converter';
 import type {
+  CowStorageStats,
   PhotoBoard,
   PhotoItem,
   PhotoSearchSource,
   ResolvedStudioRoute,
+  StudioAutosaveRevisionSummary,
 } from '../../types/studio';
 import { buildPhotoPath } from '../../utils/studioRouter';
 import { useStudioCollab } from '../../utils/useStudioCollab';
@@ -39,6 +45,7 @@ import {
 } from '../collab/CollabWorkspaceBar';
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import { PhotoVersionHistoryModal } from './PhotoVersionHistoryModal';
 
 interface PhotoStandaloneAppProps {
   route: ResolvedStudioRoute;
@@ -90,6 +97,19 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
   const [boardShareModalOpen, setBoardShareModalOpen] = useState(false);
   const [boardCommentsDrawerOpen, setBoardCommentsDrawerOpen] = useState(false);
   const [focusedBoardPhoto, setFocusedBoardPhoto] = useState<PhotoItem | null>(null);
+
+  // CoW Version History state for Boards & Photo Metadata
+  const [boardVersionsOpen, setBoardVersionsOpen] = useState(false);
+  const [boardRevisions, setBoardRevisions] = useState<StudioAutosaveRevisionSummary[]>([]);
+  const [boardStorageStats, setBoardStorageStats] = useState<CowStorageStats | null>(null);
+  const [boardVersionsLoading, setBoardVersionsLoading] = useState(false);
+
+  const [photoMetaEditOpen, setPhotoMetaEditOpen] = useState(false);
+  const [photoEditTitle, setPhotoEditTitle] = useState('');
+  const [photoEditDesc, setPhotoEditDesc] = useState('');
+  const [photoEditCategory, setPhotoEditCategory] = useState('Umum');
+  const [photoMetaRevisions, setPhotoMetaRevisions] = useState<StudioAutosaveRevisionSummary[]>([]);
+  const [photoMetaBusy, setPhotoMetaBusy] = useState(false);
 
   // Public Image Hosting Uploader (Imgur-style) state
   const [uploadTitle, setUploadTitle] = useState('');
@@ -193,12 +213,22 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
     try {
       const res = await fetch(`/api/v1/photos/boards/${encodeURIComponent(boardId)}/pins`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
         body: JSON.stringify({ photoId: photo.id, item: photo }),
       });
-      const json = (await res.json()) as { ok?: boolean; board?: PhotoBoard };
+      const json = (await res.json()) as {
+        ok?: boolean;
+        board?: PhotoBoard;
+        revisions?: StudioAutosaveRevisionSummary[];
+        storageStats?: CowStorageStats;
+      };
       if (res.ok && json.ok && json.board) {
         setBoards((prev) => prev.map((b) => (b.id === json.board!.id ? json.board! : b)));
+        if (Array.isArray(json.revisions)) setBoardRevisions(json.revisions);
+        if (json.storageStats) setBoardStorageStats(json.storageStats);
         if (!photos.some((p) => p.id === photo.id)) {
           setPhotos((prev) => [photo, ...prev]);
         }
@@ -212,6 +242,113 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
       }
     } catch {
       // Ignore network hiccup
+    }
+  };
+
+  const handleRemovePinFromBoard = async (photo: PhotoItem, boardId: string) => {
+    setPinSavedNotice(null);
+    try {
+      const res = await fetch(
+        `/api/v1/photos/boards/${encodeURIComponent(boardId)}/pins/${encodeURIComponent(photo.id)}`,
+        {
+          method: 'DELETE',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        }
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        board?: PhotoBoard;
+        revisions?: StudioAutosaveRevisionSummary[];
+        storageStats?: CowStorageStats;
+      };
+      if (res.ok && json.ok && json.board) {
+        setBoards((prev) => prev.map((b) => (b.id === json.board!.id ? json.board! : b)));
+        if (Array.isArray(json.revisions)) setBoardRevisions(json.revisions);
+        if (json.storageStats) setBoardStorageStats(json.storageStats);
+        if (activeBoardSlug && (json.board.slug === activeBoardSlug || json.board.id === activeBoardSlug)) {
+          boardCollab.broadcastState({ pinIds: json.board.pinIds, boardSlug: json.board.slug }, photo.id);
+        }
+        setPinSavedNotice(
+          isId ? `Pin "${photo.title}" dihapus dari papan.` : `Removed "${photo.title}" from board.`
+        );
+        setTimeout(() => setPinSavedNotice(null), 2400);
+      }
+    } catch {
+      // Ignore
+    }
+  };
+
+  const loadBoardVersions = useCallback(async (boardIdOrSlug: string) => {
+    setBoardVersionsLoading(true);
+    try {
+      const res = await fetch(`/api/v1/photos/boards/${encodeURIComponent(boardIdOrSlug)}/versions`, {
+        cache: 'no-store',
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        revisions?: StudioAutosaveRevisionSummary[];
+        storageStats?: CowStorageStats;
+      };
+      if (res.ok && json.ok) {
+        setBoardRevisions(Array.isArray(json.revisions) ? json.revisions : []);
+        if (json.storageStats) setBoardStorageStats(json.storageStats);
+      }
+    } catch {
+      // ignore
+    } finally {
+      setBoardVersionsLoading(false);
+    }
+  }, []);
+
+  const handleCreateBoardSnapshot = async (boardId: string, summaryNote: string) => {
+    try {
+      const res = await fetch(`/api/v1/photos/boards/${encodeURIComponent(boardId)}/versions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({ summaryNote }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        revisions?: StudioAutosaveRevisionSummary[];
+        storageStats?: CowStorageStats;
+      };
+      if (res.ok && json.ok) {
+        if (Array.isArray(json.revisions)) setBoardRevisions(json.revisions);
+        if (json.storageStats) setBoardStorageStats(json.storageStats);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRestoreBoardVersion = async (boardId: string, rev: number) => {
+    try {
+      const res = await fetch(
+        `/api/v1/photos/boards/${encodeURIComponent(boardId)}/versions/${encodeURIComponent(String(rev))}/restore`,
+        {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        }
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        board?: PhotoBoard;
+        revisions?: StudioAutosaveRevisionSummary[];
+        storageStats?: CowStorageStats;
+      };
+      if (res.ok && json.ok && json.board) {
+        setBoards((prev) => prev.map((b) => (b.id === json.board!.id ? json.board! : b)));
+        if (Array.isArray(json.revisions)) setBoardRevisions(json.revisions);
+        if (json.storageStats) setBoardStorageStats(json.storageStats);
+        boardCollab.broadcastState({ pinIds: json.board.pinIds, boardSlug: json.board.slug }, json.board.id);
+        setPinSavedNotice(isId ? `Papan dipulihkan ke v${rev}.` : `Board restored to v${rev}.`);
+        setTimeout(() => setPinSavedNotice(null), 2600);
+      }
+    } catch {
+      // ignore
     }
   };
 
@@ -388,11 +525,85 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
 
   const openPhotoLightbox = (item: PhotoItem) => {
     setActivePhoto(item);
+    setPhotoMetaEditOpen(false);
+    setPhotoEditTitle(item.title);
+    setPhotoEditDesc(item.description);
+    setPhotoEditCategory(item.category);
+    setPhotoMetaRevisions([]);
     onNavigate(buildPhotoPath('detail', item.slug, isNativePhotoHost));
+    fetch(`/api/v1/photos/${encodeURIComponent(item.id)}/versions`, { cache: 'no-store' })
+      .then((r) => r.json())
+      .then((d: { ok?: boolean; revisions?: StudioAutosaveRevisionSummary[] }) => {
+        if (d.ok && Array.isArray(d.revisions)) setPhotoMetaRevisions(d.revisions);
+      })
+      .catch(() => {});
+  };
+
+  const handleSavePhotoMetadata = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePhoto) return;
+    setPhotoMetaBusy(true);
+    try {
+      const res = await fetch(`/api/v1/photos/${encodeURIComponent(activePhoto.id)}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        },
+        body: JSON.stringify({
+          title: photoEditTitle.trim() || activePhoto.title,
+          description: photoEditDesc.trim(),
+          category: photoEditCategory,
+        }),
+      });
+      const json = (await res.json()) as {
+        ok?: boolean;
+        item?: PhotoItem;
+        revisions?: StudioAutosaveRevisionSummary[];
+      };
+      if (res.ok && json.ok && json.item) {
+        setActivePhoto(json.item);
+        setPhotos((prev) => prev.map((p) => (p.id === json.item!.id ? json.item! : p)));
+        if (Array.isArray(json.revisions)) setPhotoMetaRevisions(json.revisions);
+        setPinSavedNotice(isId ? 'Info foto diperbarui.' : 'Photo details updated.');
+        setTimeout(() => setPinSavedNotice(null), 2200);
+      }
+    } finally {
+      setPhotoMetaBusy(false);
+    }
+  };
+
+  const handleRestorePhotoMetadata = async (photoId: string, rev: number) => {
+    setPhotoMetaBusy(true);
+    try {
+      const res = await fetch(
+        `/api/v1/photos/${encodeURIComponent(photoId)}/versions/${encodeURIComponent(String(rev))}/restore`,
+        {
+          method: 'POST',
+          headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        }
+      );
+      const json = (await res.json()) as {
+        ok?: boolean;
+        item?: PhotoItem;
+        revisions?: StudioAutosaveRevisionSummary[];
+      };
+      if (res.ok && json.ok && json.item) {
+        setActivePhoto(json.item);
+        setPhotoEditTitle(json.item.title);
+        setPhotoEditDesc(json.item.description);
+        setPhotoEditCategory(json.item.category);
+        setPhotos((prev) => prev.map((p) => (p.id === json.item!.id ? json.item! : p)));
+        if (Array.isArray(json.revisions)) setPhotoMetaRevisions(json.revisions);
+      }
+    } finally {
+      setPhotoMetaBusy(false);
+    }
   };
 
   const closePhotoLightbox = () => {
     setActivePhoto(null);
+    setPhotoMetaEditOpen(false);
     onNavigate(buildPhotoPath('explore', null, isNativePhotoHost));
   };
 
@@ -454,21 +665,34 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
                 </div>
               )}
 
-              {/* Subtle Hover Quick-Save / Comment CTA */}
+              {/* Subtle Hover Quick-Save / Comment / Remove CTA */}
               <div className="absolute top-3 right-3 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity flex items-center gap-1.5">
-                {boardMode && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setFocusedBoardPhoto(item);
-                      setBoardCommentsDrawerOpen(true);
-                    }}
-                    className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-semibold shadow-md inline-flex items-center gap-1 cursor-pointer"
-                    title={isId ? 'Komentari pin ini' : 'Comment on this pin'}
-                  >
-                    <MessageSquare className="w-3.5 h-3.5" />
-                  </button>
+                {boardMode && activeBoard && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setFocusedBoardPhoto(item);
+                        setBoardCommentsDrawerOpen(true);
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-slate-900 text-white text-xs font-semibold shadow-md inline-flex items-center gap-1 cursor-pointer"
+                      title={isId ? 'Komentari pin ini' : 'Comment on this pin'}
+                    >
+                      <MessageSquare className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleRemovePinFromBoard(item, activeBoard.id);
+                      }}
+                      className="h-8 px-2.5 rounded-lg bg-slate-900/90 hover:bg-red-600 text-white text-xs font-semibold shadow-md inline-flex items-center gap-1 cursor-pointer"
+                      title={isId ? 'Hapus dari papan ini' : 'Remove from board'}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -759,6 +983,18 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
                     onOpenShareModal={() => setBoardShareModalOpen(true)}
                     onOpenCommentsDrawer={() => setBoardCommentsDrawerOpen(true)}
                   />
+                  <button
+                    type="button"
+                    data-testid="photo-board-versions-btn"
+                    onClick={() => {
+                      setBoardVersionsOpen(true);
+                      void loadBoardVersions(activeBoard.id);
+                    }}
+                    className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] hover:border-[#E11D48] text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <History className="w-3.5 h-3.5 text-[#E11D48]" />
+                    <span>{isId ? 'Riwayat Versi' : 'Version History'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => onNavigate(buildPhotoPath('boards', null, isNativePhotoHost))}
@@ -1236,6 +1472,92 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
                   </div>
                 </div>
 
+                {/* Edit Photo Details & Metadata Version History */}
+                <div className="space-y-2.5 pt-2 border-t border-slate-100 dark:border-[#1E232E]">
+                  <button
+                    type="button"
+                    onClick={() => setPhotoMetaEditOpen((prev) => !prev)}
+                    className="text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-[#E11D48] inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>
+                      {isId ? 'Sunting Info & Riwayat Metadata' : 'Edit Info & Metadata History'}
+                      {photoMetaRevisions.length > 0 ? ` (${photoMetaRevisions.length})` : ''}
+                    </span>
+                  </button>
+
+                  {photoMetaEditOpen && (
+                    <div className="rounded-xl border border-slate-200 dark:border-[#232732] bg-slate-50/70 dark:bg-[#0E1117] p-3 space-y-3">
+                      <form onSubmit={handleSavePhotoMetadata} className="space-y-2">
+                        <input
+                          type="text"
+                          value={photoEditTitle}
+                          onChange={(e) => setPhotoEditTitle(e.target.value)}
+                          placeholder={isId ? 'Judul foto...' : 'Photo title...'}
+                          className="w-full h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-white"
+                        />
+                        <textarea
+                          rows={2}
+                          value={photoEditDesc}
+                          onChange={(e) => setPhotoEditDesc(e.target.value)}
+                          placeholder={isId ? 'Deskripsi...' : 'Description...'}
+                          className="w-full p-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-white"
+                        />
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={photoEditCategory}
+                            onChange={(e) => setPhotoEditCategory(e.target.value)}
+                            className="flex-1 h-8 px-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-xs text-slate-900 dark:text-white"
+                          >
+                            {categories.filter((c) => c !== 'Semua').map((c) => (
+                              <option key={c} value={c}>
+                                {c}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="submit"
+                            disabled={photoMetaBusy}
+                            className="h-8 px-3 rounded-lg bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            {isId ? 'Simpan Info' : 'Save Info'}
+                          </button>
+                        </div>
+                      </form>
+
+                      {photoMetaRevisions.length > 0 && (
+                        <ul className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-[#232732] max-h-36 overflow-y-auto">
+                          {photoMetaRevisions.map((rev, idx) => (
+                            <li
+                              key={`${rev.revision}-${rev.payloadHash}`}
+                              className="flex items-center justify-between gap-2 text-[11px]"
+                            >
+                              <span className="truncate text-slate-600 dark:text-slate-300 tabular-nums">
+                                <strong className="font-mono">v{rev.revision}</strong> · {rev.summaryNote}
+                              </span>
+                              {idx > 0 ? (
+                                <button
+                                  type="button"
+                                  disabled={photoMetaBusy}
+                                  onClick={() => void handleRestorePhotoMetadata(activePhoto.id, rev.revision)}
+                                  className="text-[#E11D48] hover:underline font-medium inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3 h-3" />
+                                  <span>{isId ? 'Pulihkan' : 'Restore'}</span>
+                                </button>
+                              ) : (
+                                <span className="text-emerald-600 dark:text-emerald-400 font-medium shrink-0">
+                                  {isId ? 'Aktif' : 'Current'}
+                                </span>
+                              )}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
+                  )}
+                </div>
+
                 {/* Direct Link & Embed Copy */}
                 <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-[#1E232E]">
                   <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
@@ -1318,6 +1640,19 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
             }
             onJumpToAnchor={handleBoardJumpToAnchor}
           />
+          {activeBoard && (
+            <PhotoVersionHistoryModal
+              isOpen={boardVersionsOpen}
+              onClose={() => setBoardVersionsOpen(false)}
+              title={activeBoard.title}
+              lang={lang}
+              revisions={boardRevisions}
+              storageStats={boardStorageStats}
+              loading={boardVersionsLoading}
+              onCreateSnapshot={(note) => handleCreateBoardSnapshot(activeBoard.id, note)}
+              onRestoreRevision={(rev) => handleRestoreBoardVersion(activeBoard.id, rev)}
+            />
+          )}
         </>
       )}
 

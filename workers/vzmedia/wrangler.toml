@@ -14,6 +14,12 @@ binding = "STUDIO_DB"
 database_name = "vz-studio-db"
 database_id = "replace-with-d1-id"
 
+# Optional Future Expansion Shard (Auto-DDL initializes automatically when bound):
+# [[d1_databases]]
+# binding = "DB_MEDIA"
+# database_name = "vz-media-db"
+# database_id = "replace-with-media-d1-id"
+
 [[kv_namespaces]]
 binding = "STUDIO_KV"
 id = "replace-with-kv-id"

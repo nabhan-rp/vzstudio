@@ -10,6 +10,7 @@
  * - Strict payload schema & byte-size validation before persisting to D1/cloud
  */
 import type {
+  CowStorageStats,
   StudioAutosaveEnvelope,
   StudioAutosaveKind,
   StudioAutosaveRevisionSummary,
@@ -240,14 +241,17 @@ export interface StudioAutosaveGetResponse {
   found: boolean;
   envelope: StudioAutosaveEnvelope | null;
   revisions: StudioAutosaveRevisionSummary[];
+  storageStats?: CowStorageStats;
 }
 
 export interface StudioAutosavePutResponse {
   ok: true;
   deduped: boolean;
+  coalesced?: boolean;
   revision: number;
   payloadHash: string;
   sizeBytes: number;
   savedAt: string;
   revisions: StudioAutosaveRevisionSummary[];
+  storageStats?: CowStorageStats;
 }
