@@ -54,6 +54,7 @@ export interface D1ShardBindingsEnv {
   DB_MIXER?: D1DatabaseLike;
   DB_AUTOSAVE?: D1DatabaseLike;
   DB_MEDIA?: D1DatabaseLike;
+  DB_VOICE?: D1DatabaseLike;
 
   // Optional Future Photo Expansion Shards (auto-bootstrapped on first hit)
   DB_PHOTOS_PUBLIC?: D1DatabaseLike;
@@ -61,7 +62,7 @@ export interface D1ShardBindingsEnv {
   DB_PHOTOS_AUTOSAVE?: D1DatabaseLike;
 }
 
-export type StudioDbScope = 'multimedia' | 'design' | 'mixer' | 'autosave' | 'media' | 'collab';
+export type StudioDbScope = 'multimedia' | 'design' | 'mixer' | 'voice' | 'autosave' | 'media' | 'collab';
 export type PhotoDbScope = 'public' | 'boards' | 'autosave' | 'collab';
 
 export interface D1ShardPair {
@@ -93,6 +94,9 @@ export function resolveStudioDbPair(env: D1ShardBindingsEnv, scope: StudioDbScop
   } else if (scope === 'mixer' && asD1(env.DB_MIXER)) {
     specialist = asD1(env.DB_MIXER);
     shardName = 'DB_MIXER';
+  } else if (scope === 'voice' && asD1(env.DB_VOICE)) {
+    specialist = asD1(env.DB_VOICE);
+    shardName = 'DB_VOICE';
   } else if (scope === 'autosave' && asD1(env.DB_AUTOSAVE)) {
     specialist = asD1(env.DB_AUTOSAVE);
     shardName = 'DB_AUTOSAVE';

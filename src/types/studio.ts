@@ -14,6 +14,7 @@ export type StudioUiPreset =
   | 'studio-multimedia'
   | 'studio-design'
   | 'studio-mixer'
+  | 'studio-voice'
   | 'studio-storage'
   | 'studio-docs'
   | 'photo-explore'
@@ -184,6 +185,65 @@ export interface TimelineClip {
   colorGrade: 'none' | 'cinema' | 'warm' | 'mono' | 'vivid';
 }
 
+// ── Voice, Transcription (STT), Subtitle / CC & Auto-Dubbing Types ──────────
+export type DubMixMode = 'replace-full' | 'duck-bg' | 'vocal-remove';
+
+export interface SubtitleCue {
+  id: string;
+  startSec: number;
+  endSec: number;
+  text: string;
+  translatedText?: string;
+  /** Speaker display label (e.g. 'Pembicara 1', 'Host') */
+  speaker?: string;
+  /** Stable diarized speaker ID (e.g. 'S1'..'S8') for 4+ speaker voice casting */
+  speakerId?: string;
+  /** Diarized vocal gender hint for natural auto-casting */
+  speakerGender?: 'female' | 'male' | 'neutral';
+  /** Per-segment detected BCP-47 language (supports rapid code-switching inside 1 file!) */
+  detectedLang?: string;
+  /** Detection confidence 0..1 */
+  langConfidence?: number;
+  /** Optional clip ID when transcribing a multi-clip project */
+  sourceClipId?: string;
+  sourceLang?: string;
+  targetLang?: string;
+}
+
+export interface SpeakerVoiceAssignment {
+  speakerId: string;
+  speakerLabel: string;
+  gender: 'female' | 'male' | 'neutral';
+  detectedLanguages: string[];
+  utteranceCount: number;
+  voiceId: string;
+  pitchPercent: number;
+  ratePercent: number;
+  colorHex: string;
+}
+
+export interface SubtitleStyleConfig {
+  fontSizePx: number; // 16..48
+  position: 'bottom' | 'middle' | 'top';
+  textColor: string;
+  bgColor: string;
+  bgOpacity: number; // 0..1
+  outlineWidth: number; // 0..4
+  bilingualMode: 'single' | 'dual-stack';
+  showSpeakerPrefix?: boolean;
+}
+
+export interface VoiceStudioHandoffPayload {
+  kind: 'multimedia-subtitles' | 'multimedia-voiceover' | 'multimedia-dub' | 'mixer-deck-a' | 'mixer-deck-b';
+  createdAt: string;
+  audioName?: string;
+  cues?: SubtitleCue[];
+  subtitleStyle?: SubtitleStyleConfig;
+  audioDataUrl?: string;
+  audioDurationSec?: number;
+  dubMixMode?: DubMixMode;
+}
+
 export interface MultimediaProjectState {
   projectSlug: string;
   title: string;
@@ -192,10 +252,12 @@ export interface MultimediaProjectState {
   fpsMode?: 'auto' | 'manual';
   detectedFpsSource?: string;
   clips: TimelineClip[];
+  subtitles?: SubtitleCue[];
+  subtitleStyle?: SubtitleStyleConfig;
   updatedAt: string;
 }
 
-export type StudioAutosaveKind = 'multimedia' | 'design' | 'mixer';
+export type StudioAutosaveKind = 'multimedia' | 'design' | 'mixer' | 'voice';
 
 export type CowRevisionStrategy = 'cow_keyframe' | 'cow_delta' | 'cow_symlink';
 export type CowStorageTier = 'd1_hot' | 'r2_cold';

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ArrowRight,
+  AudioLines,
   Cloud,
   Disc3,
   Film,
@@ -79,6 +80,19 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
       image: STUDIO_MEDIA_ASSETS.vinylTurntable,
       imageAlt: 'Pratinjau Studio Mixer Audio VZ Studio',
       icon: Disc3,
+    },
+    {
+      id: 'voice',
+      title: isId ? 'Studio Suara & CC' : 'Voice & CC Studio',
+      subtitle: isId ? 'Transkripsi, Subtitle & Sulih Suara' : 'STT, Subtitles & Auto-Dubbing',
+      description: isId
+        ? 'Transkripsi audio otomatis, buat subtitle/CC SRT & VTT, ubah teks ke suara multi-bahasa, hingga sulih suara cerdas yang menjaga musik latar tetap jernih.'
+        : 'Transcribe audio automatically, edit SRT/VTT captions, generate multi-language voice-overs, and run smart dubbing while preserving background music.',
+      cta: isId ? 'Buka Studio Suara' : 'Open Voice Studio',
+      path: `/voice/${generateProjectSlug('voice')}`,
+      image: STUDIO_MEDIA_ASSETS.culinaryCoffee,
+      imageAlt: 'Pratinjau Studio Suara & CC VZ Studio',
+      icon: AudioLines,
     },
   ];
 
@@ -180,7 +194,7 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-6">
           {studioModules.map((mod) => {
             const Icon = mod.icon;
             return (

@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Captions,
   ChevronLeft,
   ChevronRight,
   Cloud,
@@ -27,12 +28,23 @@ import type {
   ClipTransitionKind,
   ConnectedByosProfile,
   MultimediaProjectState,
+  SubtitleCue,
   TimelineClip,
+  VoiceStudioHandoffPayload,
   VzVideoHandoffResponse,
 } from '../../types/studio';
 import { buildPortableVzStudioBundle } from '../../utils/byosStorageEngine';
 import { triggerBlobDownload } from '../../utils/browserMediaEngine';
+import { consumeVoiceStudioHandoff } from '../../utils/dubbingAudioMixer';
 import { inspectImportedMediaFile } from '../../utils/mediaFpsDetector';
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  getActiveSubtitleCueAtTime,
+  normalizeSubtitleCues,
+  resolveCueDisplayText,
+  serializeCuesToSrt,
+  serializeCuesToVtt,
+} from '../../utils/subtitleEngine';
 import {
   computeTimelineDurationSec,
   createStarterMultimediaProject,
@@ -58,6 +70,7 @@ import {
 } from '../collab/CollabWorkspaceBar';
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import { MultimediaVoiceModal } from './MultimediaVoiceModal';
 import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
 import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
@@ -102,6 +115,9 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   const [playheadSec, setPlayheadSec] = useState(1.2);
   const [isPlaying, setIsPlaying] = useState(false);
   const [selectedClipId, setSelectedClipId] = useState<string | null>('clip-v1');
+  const [selectedCueId, setSelectedCueId] = useState<string | null>(null);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [burnInSubtitles, setBurnInSubtitles] = useState(true);
   const [exportModalOpen, setExportModalOpen] = useState(false);
   const [recordingWebm, setRecordingWebm] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -138,6 +154,73 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     () => project.clips.find((c) => c.id === selectedClipId) || null,
     [project.clips, selectedClipId]
   );
+
+  const projectSubtitles = useMemo(() => project.subtitles || [], [project.subtitles]);
+  const activeSubtitleStyle = useMemo(
+    () => ({ ...DEFAULT_SUBTITLE_STYLE, ...(project.subtitleStyle || {}) }),
+    [project.subtitleStyle]
+  );
+  const selectedCue = useMemo(
+    () => projectSubtitles.find((c) => c.id === selectedCueId) || null,
+    [projectSubtitles, selectedCueId]
+  );
+
+  // Hydrate handoffs sent from /voice (Subtitles C1, Voice-Over A1, or Auto-Dubbing A1 + C1)
+  useEffect(() => {
+    const handoff = consumeVoiceStudioHandoff<VoiceStudioHandoffPayload>('multimedia-');
+    if (!handoff) return;
+
+    setProject((prev) => {
+      const nextClips = [...prev.clips];
+      if ((handoff.kind === 'multimedia-voiceover' || handoff.kind === 'multimedia-dub') && handoff.audioDataUrl) {
+        const dur = Math.max(2, Number(handoff.audioDurationSec || 6));
+        nextClips.push({
+          id: `clip-vo-${Date.now().toString(36)}`,
+          track: 'audio',
+          name: (handoff.audioName || 'Voice-Over Studio').slice(0, 34),
+          startSec: 0,
+          durationSec: dur,
+          trimInSec: 0,
+          trimOutSec: dur,
+          mediaUrl: handoff.audioDataUrl,
+          mediaKind: 'audio',
+          opacity: 1,
+          volume: 1,
+          speed: 1,
+          transition: 'none',
+          colorGrade: 'none',
+        });
+      }
+      const nextSubtitles =
+        handoff.cues && handoff.cues.length > 0 ? normalizeSubtitleCues(handoff.cues) : prev.subtitles;
+      const nextStyle = handoff.subtitleStyle ? { ...DEFAULT_SUBTITLE_STYLE, ...handoff.subtitleStyle } : prev.subtitleStyle;
+      return {
+        ...prev,
+        clips: nextClips,
+        subtitles: nextSubtitles,
+        subtitleStyle: nextStyle,
+        updatedAt: new Date().toISOString(),
+      };
+    });
+
+    if (handoff.cues && handoff.cues.length > 0) {
+      setPlayheadSec(Math.max(0.5, handoff.cues[0].startSec + 0.1));
+    }
+
+    setStatusNotice(
+      handoff.kind === 'multimedia-dub'
+        ? isId
+          ? `Sulih suara (Track A1) & ${handoff.cues?.length || 0} subtitle (Track C1) berhasil dimuat dari Studio Suara.`
+          : `Auto-dub track (A1) & ${handoff.cues?.length || 0} CC cues (C1) imported from Voice Studio.`
+        : handoff.kind === 'multimedia-voiceover'
+          ? isId
+            ? `Track Voice-Over "${handoff.audioName || 'Audio'}" berhasil ditambahkan ke Track A1.`
+            : `Voice-over "${handoff.audioName || 'Audio'}" inserted onto Track A1.`
+          : isId
+            ? `${handoff.cues?.length || 0} segmen subtitle (CC) berhasil dimuat ke Track C1.`
+            : `${handoff.cues?.length || 0} subtitle cues loaded onto Track C1.`
+    );
+  }, [isId]);
 
   // Collab sync (state + synchronized playhead transport)
   const handleRemoteState = useCallback((remote: Record<string, unknown>) => {
@@ -387,7 +470,9 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         }
       }
 
-      // Draw text overlays
+      // Draw text overlays (lift cleanly above bottom CC when a subtitle cue is also active)
+      const activeCcForLayout = burnInSubtitles ? getActiveSubtitleCueAtTime(project.subtitles, timeSec) : null;
+      const hasBottomCc = Boolean(activeCcForLayout && activeSubtitleStyle.position === 'bottom');
       for (const ov of overlays) {
         if (ov.text) {
           ctx.save();
@@ -399,7 +484,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
           const boxW = Math.min(canvas.width - 48, metrics.width + padX * 2);
           const boxH = Math.round(canvas.width * 0.042) + padY * 2;
           const bx = (canvas.width - boxW) / 2;
-          const by = canvas.height - boxH - 44;
+          const by = canvas.height - boxH - (hasBottomCc ? 106 : 44);
 
           ctx.fillStyle = ov.bgColor || 'rgba(15, 23, 42, 0.7)';
           ctx.beginPath();
@@ -417,8 +502,68 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
           ctx.restore();
         }
       }
+
+      // Draw active Closed Captions / Subtitle cue from Track C1
+      const activeCc = getActiveSubtitleCueAtTime(project.subtitles, timeSec);
+      if (activeCc && burnInSubtitles) {
+        const displayText = resolveCueDisplayText(
+          activeCc,
+          activeSubtitleStyle.bilingualMode,
+          Boolean(activeSubtitleStyle.showSpeakerPrefix)
+        );
+        const lines = displayText.split('\n').filter(Boolean);
+        if (lines.length > 0) {
+          ctx.save();
+          const scaledFont = Math.max(
+            14,
+            Math.round((activeSubtitleStyle.fontSizePx / 540) * canvas.height)
+          );
+          ctx.font = `700 ${scaledFont}px Plus Jakarta Sans, sans-serif`;
+          const maxLineW = lines.reduce((mx, ln) => Math.max(mx, ctx.measureText(ln).width), 0);
+          const padX = 22;
+          const padY = 12;
+          const lineH = Math.round(scaledFont * 1.32);
+          const boxW = Math.min(canvas.width - 40, maxLineW + padX * 2);
+          const boxH = lines.length * lineH + padY * 2;
+          const bx = (canvas.width - boxW) / 2;
+          const by =
+            activeSubtitleStyle.position === 'top'
+              ? 28
+              : activeSubtitleStyle.position === 'middle'
+                ? (canvas.height - boxH) / 2
+                : canvas.height - boxH - 28;
+
+          const hexBg = activeSubtitleStyle.bgColor.replace('#', '');
+          const r = Number.parseInt(hexBg.slice(0, 2), 16) || 9;
+          const g = Number.parseInt(hexBg.slice(2, 4), 16) || 11;
+          const b = Number.parseInt(hexBg.slice(4, 6), 16) || 16;
+          ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, activeSubtitleStyle.bgOpacity))})`;
+          ctx.beginPath();
+          if (typeof ctx.roundRect === 'function') {
+            ctx.roundRect(bx, by, boxW, boxH, 10);
+          } else {
+            ctx.rect(bx, by, boxW, boxH);
+          }
+          ctx.fill();
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.lineWidth = Math.max(0, activeSubtitleStyle.outlineWidth * 1.4);
+          ctx.strokeStyle = 'rgba(0, 0, 0, 0.85)';
+          ctx.fillStyle = activeSubtitleStyle.textColor || '#FFFFFF';
+
+          lines.forEach((line, i) => {
+            const cy = by + padY + lineH * i + lineH / 2;
+            if (activeSubtitleStyle.outlineWidth > 0) {
+              ctx.strokeText(line, canvas.width / 2, cy, canvas.width - 64);
+            }
+            ctx.fillText(line, canvas.width / 2, cy, canvas.width - 64);
+          });
+          ctx.restore();
+        }
+      }
     },
-    [canvasDims, project.clips]
+    [activeSubtitleStyle, burnInSubtitles, canvasDims, project.clips, project.subtitles]
   );
 
   useEffect(() => {
@@ -1178,6 +1323,15 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  data-testid="multimedia-open-voice-modal"
+                  onClick={() => setVoiceModalOpen(true)}
+                  className="h-8 px-2.5 rounded-lg border border-blue-500/50 bg-blue-500/15 hover:bg-blue-500/25 text-blue-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                >
+                  <Captions className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{isId ? 'Auto-CC & Suara' : 'Auto-CC & Voice'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={handleAddTextOverlay}
                   className="h-8 px-2.5 rounded-lg border border-slate-700 hover:bg-slate-800 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
@@ -1277,9 +1431,30 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
         <aside className="lg:col-span-4 bg-white dark:bg-[#13161C] border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-[#232732] p-4 space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold text-slate-900 dark:text-white">
-              {isId ? 'Inspektor Klip' : 'Clip Inspector'}
+              {selectedCue
+                ? isId
+                  ? 'Inspektor Subtitle (C1)'
+                  : 'Subtitle Inspector (C1)'
+                : isId
+                  ? 'Inspektor Klip'
+                  : 'Clip Inspector'}
             </h2>
-            {selectedClip && (
+            {selectedCue ? (
+              <button
+                type="button"
+                onClick={() => {
+                  commitProject((prev) => ({
+                    ...prev,
+                    subtitles: (prev.subtitles || []).filter((c) => c.id !== selectedCue.id),
+                  }));
+                  setSelectedCueId(null);
+                }}
+                className="text-xs text-red-600 hover:text-red-700 inline-flex items-center gap-1 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                {isId ? 'Hapus CC' : 'Delete CC'}
+              </button>
+            ) : selectedClip ? (
               <button
                 type="button"
                 onClick={() => {
@@ -1294,10 +1469,96 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                 <Trash2 className="w-3.5 h-3.5" />
                 {isId ? 'Hapus' : 'Delete'}
               </button>
-            )}
+            ) : null}
           </div>
 
-          {selectedClip ? (
+          {selectedCue ? (
+            <div className="space-y-3" data-testid="subtitle-cue-inspector">
+              <div className="grid grid-cols-2 gap-2">
+                <label className="text-xs text-slate-500">
+                  {isId ? 'Mulai (dtk)' : 'Start (s)'}
+                  <input
+                    type="number"
+                    min={0}
+                    step={0.1}
+                    value={selectedCue.startSec}
+                    onChange={(e) => {
+                      const startSec = Math.max(0, Number(e.target.value) || 0);
+                      commitProject((prev) => ({
+                        ...prev,
+                        subtitles: (prev.subtitles || []).map((c) =>
+                          c.id === selectedCue.id ? { ...c, startSec, endSec: Math.max(startSec + 0.25, c.endSec) } : c
+                        ),
+                      }));
+                    }}
+                    className="mt-1 w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] font-mono text-xs"
+                  />
+                </label>
+                <label className="text-xs text-slate-500">
+                  {isId ? 'Selesai (dtk)' : 'End (s)'}
+                  <input
+                    type="number"
+                    min={0.25}
+                    step={0.1}
+                    value={selectedCue.endSec}
+                    onChange={(e) => {
+                      const endSec = Math.max(selectedCue.startSec + 0.25, Number(e.target.value) || 1);
+                      commitProject((prev) => ({
+                        ...prev,
+                        subtitles: (prev.subtitles || []).map((c) =>
+                          c.id === selectedCue.id ? { ...c, endSec } : c
+                        ),
+                      }));
+                    }}
+                    className="mt-1 w-full h-8 px-2 rounded-md border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] font-mono text-xs"
+                  />
+                </label>
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">
+                  {isId ? 'Teks Subtitle Asli' : 'Subtitle Text'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={selectedCue.text}
+                  onChange={(e) =>
+                    commitProject((prev) => ({
+                      ...prev,
+                      subtitles: (prev.subtitles || []).map((c) =>
+                        c.id === selectedCue.id ? { ...c, text: e.target.value } : c
+                      ),
+                    }))
+                  }
+                  className="w-full p-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs"
+                />
+              </div>
+              <div>
+                <label className="block text-xs text-slate-500 mb-1">
+                  {isId ? 'Teks Terjemahan (Opsional)' : 'Translated Text (Optional)'}
+                </label>
+                <textarea
+                  rows={2}
+                  value={selectedCue.translatedText || ''}
+                  onChange={(e) =>
+                    commitProject((prev) => ({
+                      ...prev,
+                      subtitles: (prev.subtitles || []).map((c) =>
+                        c.id === selectedCue.id ? { ...c, translatedText: e.target.value || undefined } : c
+                      ),
+                    }))
+                  }
+                  className="w-full p-2 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedCueId(null)}
+                className="w-full h-8 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
+              >
+                {isId ? 'Kembali ke Inspektor Klip' : 'Back to Clip Inspector'}
+              </button>
+            </div>
+          ) : selectedClip ? (
             <div className="space-y-3">
               <div>
                 <label className="block text-xs text-slate-500 mb-1">
@@ -1676,6 +1937,68 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
               </div>
             );
           })}
+
+          {/* Track C1: Interactive Subtitle / Closed Captions Lane */}
+          <div className="grid grid-cols-12 gap-2 items-center" data-testid="timeline-track-c1">
+            <div className="col-span-2 text-xs font-medium text-slate-600 dark:text-slate-300 flex items-center justify-between gap-1">
+              <span className="inline-flex items-center gap-1.5 truncate">
+                <Captions className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span className="truncate">C1 · Subtitle</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setVoiceModalOpen(true)}
+                aria-label={isId ? 'Kelola Subtitle C1' : 'Manage C1 Subtitles'}
+                className="text-[10px] font-semibold text-[#2563EB] hover:underline shrink-0 cursor-pointer"
+              >
+                +CC
+              </button>
+            </div>
+            <div className="col-span-10 relative h-11 rounded-lg bg-slate-100 dark:bg-[#181C26] border border-slate-200 dark:border-[#232732] overflow-hidden">
+              <div
+                className="pointer-events-none absolute top-0 bottom-0 w-0.5 bg-[#2563EB] z-30"
+                style={{ left: `${(playheadSec / Math.max(1, timelineSpanSec)) * 100}%` }}
+              />
+              {projectSubtitles.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setVoiceModalOpen(true)}
+                  className="w-full h-full flex items-center justify-center text-[11px] text-slate-400 hover:text-[#2563EB] cursor-pointer"
+                >
+                  {isId
+                    ? 'Klik "+CC" atau "Auto-CC & Suara" untuk membuat subtitle otomatis / impor SRT'
+                    : 'Click "+CC" or "Auto-CC & Voice" to generate captions or import SRT'}
+                </button>
+              ) : (
+                projectSubtitles.map((cue) => {
+                  const leftPct = (cue.startSec / Math.max(1, timelineSpanSec)) * 100;
+                  const widthPct = Math.max(3, ((cue.endSec - cue.startSec) / Math.max(1, timelineSpanSec)) * 100);
+                  const isCueSel = cue.id === selectedCueId;
+                  return (
+                    <button
+                      key={cue.id}
+                      type="button"
+                      data-testid={`timeline-cue-${cue.id}`}
+                      onClick={() => {
+                        setSelectedCueId(cue.id);
+                        setPlayheadSec(Math.min(totalDuration, cue.startSec + 0.1));
+                      }}
+                      style={{ left: `${leftPct}%`, width: `${widthPct}%` }}
+                      title={`${cue.speaker ? `${cue.speaker}: ` : ''}${cue.translatedText || cue.text}`}
+                      className={`absolute top-1 bottom-1 px-2 rounded-md text-[10px] font-medium truncate text-left transition-shadow cursor-pointer ${
+                        isCueSel
+                          ? 'bg-amber-500 text-slate-950 ring-2 ring-amber-300 z-20'
+                          : 'bg-amber-600/90 hover:bg-amber-500 text-white border border-amber-400/50 z-10'
+                      }`}
+                    >
+                      {cue.speakerId ? `[${cue.speakerId}] ` : ''}
+                      {cue.translatedText || cue.text}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
         </div>
       </section>
 
@@ -1701,7 +2024,67 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
               </button>
             </div>
 
-            <div className="space-y-2.5">
+            <div className="space-y-3">
+              {/* Subtitle Burn-In / Hardsub & SRT/VTT Export Controls */}
+              <div className="p-3 rounded-xl bg-slate-50 dark:bg-[#0E1117] border border-slate-200 dark:border-[#232732] space-y-2.5">
+                <label className="flex items-start gap-2.5 text-xs text-slate-800 dark:text-slate-100 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    data-testid="export-burn-in-toggle"
+                    checked={burnInSubtitles}
+                    onChange={(e) => setBurnInSubtitles(e.target.checked)}
+                    className="mt-0.5 w-4 h-4 rounded text-[#2563EB]"
+                  />
+                  <span>
+                    <span className="font-semibold block">
+                      {isId ? 'Tanam Subtitle Permanen ke Video (Burn-In / Hardsub)' : 'Burn-In Permanent Subtitles (Hardsub)'}
+                    </span>
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {projectSubtitles.length > 0
+                        ? isId
+                          ? `${projectSubtitles.length} segmen CC aktif akan ditanam langsung ke frame video hasil ekspor.`
+                          : `${projectSubtitles.length} active CC cues will be burned directly into exported frames.`
+                        : isId
+                          ? 'Belum ada segmen CC di Track C1 — tambahkan lewat "Auto-CC & Suara".'
+                          : 'No cues on Track C1 yet — add via "Auto-CC & Voice".'}
+                    </span>
+                  </span>
+                </label>
+
+                {projectSubtitles.length > 0 && (
+                  <div className="grid grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const srt = serializeCuesToSrt(
+                          projectSubtitles,
+                          activeSubtitleStyle.bilingualMode,
+                          Boolean(activeSubtitleStyle.showSpeakerPrefix)
+                        );
+                        triggerBlobDownload(new Blob([srt], { type: 'text/plain;charset=utf-8' }), `${project.projectSlug}.srt`);
+                      }}
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#2563EB] cursor-pointer"
+                    >
+                      {isId ? 'Unduh .SRT' : 'Download .SRT'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const vtt = serializeCuesToVtt(
+                          projectSubtitles,
+                          activeSubtitleStyle.bilingualMode,
+                          Boolean(activeSubtitleStyle.showSpeakerPrefix)
+                        );
+                        triggerBlobDownload(new Blob([vtt], { type: 'text/vtt;charset=utf-8' }), `${project.projectSlug}.vtt`);
+                      }}
+                      className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#13161C] text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-[#2563EB] cursor-pointer"
+                    >
+                      {isId ? 'Unduh .VTT' : 'Download .VTT'}
+                    </button>
+                  </div>
+                )}
+              </div>
+
               <button
                 type="button"
                 disabled={recordingWebm}
@@ -1714,9 +2097,13 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                     ? isId
                       ? 'Sedang Merender Video...'
                       : 'Rendering Video...'
-                    : isId
-                    ? 'Unduh Video WebM Langsung'
-                    : 'Download WebM Video'}
+                    : burnInSubtitles && projectSubtitles.length > 0
+                      ? isId
+                        ? 'Unduh Video WebM + Hardsub CC'
+                        : 'Download WebM + Burn-In CC'
+                      : isId
+                        ? 'Unduh Video WebM Langsung'
+                        : 'Download WebM Video'}
                 </span>
               </button>
 
@@ -1808,6 +2195,55 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
             : `Timeline ${formatFrameTimecode(playheadSec, activeFps)}`
         }
         onJumpToAnchor={handleJumpToAnchor}
+      />
+      <MultimediaVoiceModal
+        isOpen={voiceModalOpen}
+        onClose={() => setVoiceModalOpen(false)}
+        lang={lang}
+        playheadSec={playheadSec}
+        existingCues={projectSubtitles}
+        onApplySubtitles={(nextCues: SubtitleCue[], notice: string) => {
+          commitProject((prev) => ({
+            ...prev,
+            subtitles: normalizeSubtitleCues(nextCues),
+            subtitleStyle: prev.subtitleStyle || DEFAULT_SUBTITLE_STYLE,
+          }));
+          if (nextCues.length > 0) {
+            setPlayheadSec(Math.min(totalDuration, nextCues[0].startSec + 0.1));
+          }
+          setStatusNotice(notice);
+        }}
+        onAddVoiceoverClip={(vo) => {
+          const id = `clip-vo-${Date.now().toString(36)}`;
+          commitProject((prev) => ({
+            ...prev,
+            clips: [
+              ...prev.clips,
+              {
+                id,
+                track: 'audio',
+                name: vo.name.slice(0, 34),
+                startSec: snapTimeToFrame(vo.startSec, activeFps),
+                durationSec: snapTimeToFrame(vo.durationSec, activeFps),
+                trimInSec: 0,
+                trimOutSec: vo.durationSec,
+                mediaUrl: vo.audioUrl,
+                mediaKind: 'audio',
+                opacity: 1,
+                volume: 1,
+                speed: 1,
+                transition: 'none',
+                colorGrade: 'none',
+              },
+            ],
+          }));
+          setSelectedClipId(id);
+          setStatusNotice(
+            isId
+              ? `Voice-Over "${vo.name}" berhasil ditambahkan ke Track A1.`
+              : `Voice-Over "${vo.name}" added to Track A1.`
+          );
+        }}
       />
     </div>
   );

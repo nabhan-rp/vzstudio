@@ -871,7 +871,7 @@ function buildSecurityHeaders(origin: string | null, includeCors = true): Header
   const headers = new Headers({
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'strict-origin-when-cross-origin',
-    'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
+    'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()',
     'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
     'Content-Security-Policy': buildContentSecurityPolicyHeader(false),
   });
@@ -4707,7 +4707,7 @@ async function handleWorkerFetch(
     }
     securedHeaders.set('X-Content-Type-Options', 'nosniff');
     securedHeaders.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-    securedHeaders.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    securedHeaders.set('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
     securedHeaders.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
     securedHeaders.set('Content-Security-Policy', buildContentSecurityPolicyHeader(false));
     if (

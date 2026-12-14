@@ -32,6 +32,7 @@ import {
   mountCollabServerAndWebSockets,
   type CollabServerAuthOptions,
 } from './studioCollabServer';
+import { mountStudioVoiceExpressRoutes } from './studioVoiceExpressRoutes';
 
 interface TempMediaEntry {
   token: string;
@@ -380,6 +381,9 @@ export function mountStudioBackendAndWebSockets(
 
   // ── 1. Real-Time Collaborative WebSocket Server + User Role & Role Link APIs ──
   mountCollabServerAndWebSockets(app, httpServer, collabAuthOptions);
+
+  // ── 1a. Multi-Language Voice (STT, Subtitle/CC, Translation, TTS & Burn-In) APIs ──
+  mountStudioVoiceExpressRoutes(app);
 
   // ── 1b. `.vzstudio` CoW Cloud Autosave & Revision History APIs (Express parity) ──
   const studioCowStore = new MemoryCowVersionStore('studio');

@@ -21,7 +21,7 @@ export const MAX_STUDIO_AUTOSAVE_BYTES = 2 * 1024 * 1024; // 2 MB JSON snapshot 
 export const STUDIO_DRAFT_PREFIX = 'vz_studio_draft_v1:';
 export const MAX_AUTOSAVE_REVISIONS_RETAINED = 15;
 
-const VALID_AUTOSAVE_KINDS = new Set<StudioAutosaveKind>(['multimedia', 'design', 'mixer']);
+const VALID_AUTOSAVE_KINDS = new Set<StudioAutosaveKind>(['multimedia', 'design', 'mixer', 'voice']);
 
 export function normalizeAutosaveKind(raw: string): StudioAutosaveKind | null {
   const clean = String(raw || '').trim().toLowerCase();
@@ -111,6 +111,10 @@ export function validateStudioAutosavePayload(
   } else if (kind === 'mixer') {
     if (!record.deckA || !record.deckB || typeof record.deckA !== 'object' || typeof record.deckB !== 'object') {
       return { valid: false, reason: 'Proyek mixer harus memiliki state Deck A & Deck B.', sizeBytes };
+    }
+  } else if (kind === 'voice') {
+    if (!Array.isArray(record.cues) && typeof record.ttsText !== 'string') {
+      return { valid: false, reason: 'Proyek suara harus memiliki daftar cue subtitle atau naskah TTS.', sizeBytes };
     }
   }
 

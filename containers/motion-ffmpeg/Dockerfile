@@ -9,12 +9,17 @@ FROM node:22-bookworm-slim
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ffmpeg \
+    libass9 \
+    fonts-dejavu-core \
+    python3 \
+    python3-pip \
     sox \
     libsox-fmt-all \
     fluidsynth \
     timgm6mb-soundfont \
     zip \
     ca-certificates \
+  && pip3 install --no-cache-dir --break-system-packages gTTS faster-whisper \
   && apt-get clean \
   && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /usr/share/doc/* /usr/share/man/* /usr/share/info/*
 
@@ -224,7 +229,8 @@ const server = http.createServer(async (req, res) => {
         service: 'vzstudio-media',
         container: 'studio-multimedia-ffmpeg',
         rolloutRev: process.env.ROLLOUT_REV || null,
-        binaries: ['ffmpeg', 'ffprobe', 'sox', 'fluidsynth'],
+        binaries: ['ffmpeg', 'ffprobe', 'sox', 'fluidsynth', 'python3', 'gtts', 'faster-whisper'],
+        endpoints: ['/transcode', '/split', '/merge', '/tts', '/transcribe', '/burn-subtitles'],
         scaleToZeroReady: true,
       })
     );
@@ -727,6 +733,211 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Media split/merge error' }));
       }
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+    return;
+  }
+
+  // ── Self-Hosted gTTS Text-to-Voice (POST /tts) ────────────────────────────
+  if (req.method === 'POST' && req.url === '/tts') {
+    const auth = req.headers.authorization || '';
+    const isInternalCfContainer = ALLOW_CF_INTERNAL && req.headers['x-vz-internal-container'] === '1';
+    const hasValidBearer =
+      Boolean(WORKER_SECRET) && auth.startsWith('Bearer ') && timingSafeEqualStr(WORKER_SECRET, auth.slice(7).trim());
+    if (!isInternalCfContainer && !hasValidBearer) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized MEDIA_WORKER_SECRET' }));
+      return;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(await readBodyWithLimit(req, 512 * 1024));
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+      return;
+    }
+    const text = String(payload.text || '').trim().slice(0, 5000);
+    const lang = String(payload.lang || 'id').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12) || 'id';
+    const slow = payload.slow === true;
+    if (!text) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Text is required' }));
+      return;
+    }
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vz-tts-'));
+    try {
+      const txtPath = assertConfinedPath(workDir, path.join(workDir, 'input.txt'));
+      const mp3Path = assertConfinedPath(workDir, path.join(workDir, 'speech.mp3'));
+      const wavPath = assertConfinedPath(workDir, path.join(workDir, 'speech.wav'));
+      await fs.writeFile(txtPath, text, 'utf8');
+      const pyScript = [
+        'import sys',
+        'from gtts import gTTS',
+        'txt = open(sys.argv[1], "r", encoding="utf-8").read()',
+        'tts = gTTS(text=txt, lang=sys.argv[2], slow=(sys.argv[3] == "1"))',
+        'tts.save(sys.argv[4])',
+      ].join('\n');
+      await runCmd('python3', ['-c', pyScript, txtPath, lang, slow ? '1' : '0', mp3Path], 60_000);
+      await runCmd('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', mp3Path, '-ar', '24000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath], 60_000);
+      const wavBuf = await fs.readFile(wavPath);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, mimeType: 'audio/wav', audioBase64: wavBuf.toString('base64') }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Container gTTS failed' }));
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+    return;
+  }
+
+  // ── Self-Hosted faster-whisper Transcription (POST /transcribe) ───────────
+  if (req.method === 'POST' && req.url === '/transcribe') {
+    const auth = req.headers.authorization || '';
+    const isInternalCfContainer = ALLOW_CF_INTERNAL && req.headers['x-vz-internal-container'] === '1';
+    const hasValidBearer =
+      Boolean(WORKER_SECRET) && auth.startsWith('Bearer ') && timingSafeEqualStr(WORKER_SECRET, auth.slice(7).trim());
+    if (!isInternalCfContainer && !hasValidBearer) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized MEDIA_WORKER_SECRET' }));
+      return;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(await readBodyWithLimit(req, MAX_BODY_BYTES));
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+      return;
+    }
+    const rawB64 = String(payload.audioBase64 || '').replace(/^data:[^;]+;base64,/, '');
+    if (!rawB64) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'audioBase64 is required' }));
+      return;
+    }
+    const langHint = payload.language ? String(payload.language).replace(/[^a-zA-Z-]/g, '').slice(0, 12) : '';
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vz-stt-'));
+    try {
+      const inPath = assertConfinedPath(workDir, path.join(workDir, 'in.audio'));
+      const wavPath = assertConfinedPath(workDir, path.join(workDir, 'norm.wav'));
+      await fs.writeFile(inPath, Buffer.from(rawB64, 'base64'));
+      await runCmd('ffmpeg', ['-y', '-hide_banner', '-loglevel', 'error', '-i', inPath, '-vn', '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wavPath], 90_000);
+      const pyScript = [
+        'import json, sys',
+        'from faster_whisper import WhisperModel',
+        'model = WhisperModel("tiny", device="cpu", compute_type="int8")',
+        'lang = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None',
+        'segs, info = model.transcribe(sys.argv[1], language=lang, vad_filter=True)',
+        'out = []',
+        'full = []',
+        'for s in segs:',
+        '    t = s.text.strip()',
+        '    if t:',
+        '        out.append({"start": round(s.start, 2), "end": round(s.end, 2), "text": t})',
+        '        full.append(t)',
+        'print(json.dumps({"ok": True, "language": info.language, "text": " ".join(full), "segments": out}))',
+      ].join('\n');
+      const stdout = await runCmd('python3', ['-c', pyScript, wavPath, langHint], 180_000);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(stdout.trim());
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'Container Whisper failed' }));
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+    return;
+  }
+
+  // ── FFmpeg Hardsub Burn-In & Smart Dub Audio Mix (POST /burn-subtitles) ───
+  if (req.method === 'POST' && req.url === '/burn-subtitles') {
+    const auth = req.headers.authorization || '';
+    const isInternalCfContainer = ALLOW_CF_INTERNAL && req.headers['x-vz-internal-container'] === '1';
+    const hasValidBearer =
+      Boolean(WORKER_SECRET) && auth.startsWith('Bearer ') && timingSafeEqualStr(WORKER_SECRET, auth.slice(7).trim());
+    if (!isInternalCfContainer && !hasValidBearer) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized MEDIA_WORKER_SECRET' }));
+      return;
+    }
+    let payload;
+    try {
+      payload = JSON.parse(await readBodyWithLimit(req, MAX_BODY_BYTES));
+    } catch {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Invalid JSON body' }));
+      return;
+    }
+    if (!payload.videoBase64 || !payload.assScript) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'videoBase64 and assScript are required' }));
+      return;
+    }
+    const workDir = await fs.mkdtemp(path.join(os.tmpdir(), 'vz-burn-'));
+    try {
+      const srcExt = String(payload.sourceFormat || 'webm').toLowerCase().replace(/[^a-z0-9]/g, '') || 'webm';
+      const inVideo = assertConfinedPath(workDir, path.join(workDir, `in.${srcExt}`));
+      const assPath = assertConfinedPath(workDir, path.join(workDir, 'sub.ass'));
+      const outVideo = assertConfinedPath(workDir, path.join(workDir, 'burned.mp4'));
+      await fs.writeFile(inVideo, Buffer.from(String(payload.videoBase64).replace(/^data:[^;]+;base64,/, ''), 'base64'));
+      await fs.writeFile(assPath, String(payload.assScript), 'utf8');
+
+      // Escape path safely for FFmpeg libass filter inside confined temp directory
+      const escapedAss = assPath.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
+      const ffArgs = ['-y', '-hide_banner', '-loglevel', 'error', '-i', inVideo];
+
+      if (payload.dubAudioBase64) {
+        const dubPath = assertConfinedPath(workDir, path.join(workDir, 'dub.wav'));
+        await fs.writeFile(dubPath, Buffer.from(String(payload.dubAudioBase64).replace(/^data:[^;]+;base64,/, ''), 'base64'));
+        ffArgs.push('-i', dubPath);
+        const mixMode = String(payload.dubMixMode || 'replace-full');
+        if (mixMode === 'vocal-remove') {
+          // Smart vocal attenuation via mid-side stereotools: removes center voice while preserving stereo backsound
+          ffArgs.push(
+            '-filter_complex',
+            `[0:a]stereotools=mlev=0.08:slev=1.15,volume=0.85[bg];[1:a]volume=1.0[dub];[bg][dub]amix=inputs=2:duration=longest:dropout_transition=2[aout]`,
+            '-map', '0:v:0',
+            '-map', '[aout]'
+          );
+        } else if (mixMode === 'duck-bg') {
+          ffArgs.push(
+            '-filter_complex',
+            `[0:a]volume=0.22[bg];[1:a]volume=1.0[dub];[bg][dub]amix=inputs=2:duration=longest:dropout_transition=2[aout]`,
+            '-map', '0:v:0',
+            '-map', '[aout]'
+          );
+        } else {
+          // Full replace: drop original audio track completely
+          ffArgs.push('-map', '0:v:0', '-map', '1:a:0');
+        }
+      }
+
+      ffArgs.push(
+        '-vf', `ass='${escapedAss}'`,
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac',
+        '-b:a', '160k',
+        '-movflags', '+faststart',
+        outVideo
+      );
+
+      await runCmd('ffmpeg', ffArgs, 240_000);
+      const outBuf = await fs.readFile(outVideo);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        ok: true,
+        mimeType: 'video/mp4',
+        outputBytes: outBuf.byteLength,
+        outputBase64: outBuf.toString('base64'),
+      }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : 'FFmpeg burn-in failed' }));
     } finally {
       await fs.rm(workDir, { recursive: true, force: true });
     }

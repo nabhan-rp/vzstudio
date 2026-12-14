@@ -45,6 +45,7 @@ import {
   reconstructCowRevisionFromStore,
 } from './cowD1R2Store';
 import { handleWorkerPhotoRoutes } from './studioPhotoWorker';
+import { handleWorkerVoiceRoutes, type WorkersAiBindingLike } from './studioVoiceWorker';
 import {
   assertReadOnlyUserSelectSql,
   buildAuthSessionSetCookieHeader,
@@ -110,6 +111,11 @@ export interface StudioWorkerEnv extends D1ShardBindingsEnv {
   ADMIN_EMAILS?: string;
   SESSION_SECRET?: string;
   INTERNAL_RPC_SECRET?: string;
+  /** Cloudflare Workers AI Binding (`[ai] binding = "AI"`) for Whisper STT, Llama CC & Aura/MeloTTS */
+  AI?: WorkersAiBindingLike;
+  AZURE_SPEECH_KEY?: string;
+  AZURE_SPEECH_REGION?: string;
+  GEMINI_API_KEY?: string;
   MEDIA_WORKER_URL?: string;
   MEDIA_WORKER_SECRET?: string;
   TEMP_RETENTION_SECONDS?: string;
@@ -1103,6 +1109,12 @@ export async function handleStudioWorkerFetch(
     return autosaveResp;
   }
 
+  // Multi-Language Voice (STT, Subtitle/CC, Translation, TTS & Burn-In) Edge APIs
+  const voiceResp = await handleWorkerVoiceRoutes(request, env);
+  if (voiceResp) {
+    return voiceResp;
+  }
+
   // VZ Photo (`photo.vz.gay`) Gallery, Boards & Photo CoW Versioning APIs (`PHOTOS_DB`)
   if (preset === 'photo' || new URL(request.url).pathname.startsWith('/api/v1/photos')) {
     const photoResp = await handleWorkerPhotoRoutes(request, env);
@@ -1154,6 +1166,7 @@ export async function handleStudioWorkerFetch(
       headers.set('Cache-Control', 'no-cache, no-store, must-revalidate');
       headers.set('Content-Security-Policy', buildContentSecurityPolicyHeader(false));
       headers.set('X-Content-Type-Options', 'nosniff');
+      headers.set('Permissions-Policy', 'camera=(), microphone=(self), geolocation=()');
       return new Response(injected, { status: assetRes.status, headers });
     }
     return assetRes;

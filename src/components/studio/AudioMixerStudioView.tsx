@@ -1,9 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Cloud,
   Disc3,
   Download,
+  Loader2,
   Lock,
+  Mic,
   Pause,
   Play,
   Radio,
@@ -11,17 +13,21 @@ import {
   RotateCcw,
   Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import type { Language } from '../../types/converter';
-import type { ConnectedByosProfile, DjDeckState } from '../../types/studio';
+import type { ConnectedByosProfile, DjDeckState, VoiceStudioHandoffPayload } from '../../types/studio';
 import { buildPortableVzStudioBundle } from '../../utils/byosStorageEngine';
 import { triggerBlobDownload } from '../../utils/browserMediaEngine';
+import { consumeVoiceStudioHandoff } from '../../utils/dubbingAudioMixer';
 import {
   clampEqDb,
   computeDeckPlaybackRate,
   computeEqualPowerCrossfade,
   encodeStereoFloatToWav,
 } from '../../utils/studioEngines';
+import { requestStudioTts } from '../../utils/voiceClientHelpers';
+import { getVoicesForLanguage } from '../../utils/voiceLanguageMatrix';
 import { useStudioCollab } from '../../utils/useStudioCollab';
 import { useStudioCloudAutosave } from '../../utils/useStudioCloudAutosave';
 import {
@@ -31,6 +37,7 @@ import {
 } from '../collab/CollabWorkspaceBar';
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
+import { GlobalLanguagePicker } from './GlobalLanguagePicker';
 import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
 import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
@@ -114,6 +121,20 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   const [commentsDrawerOpen, setCommentsDrawerOpen] = useState(false);
   const [focusedDeck, setFocusedDeck] = useState<'A' | 'B' | 'master'>('master');
   const [vuLevel, setVuLevel] = useState(12);
+  const [voiceDropOpen, setVoiceDropOpen] = useState(false);
+  const [dropDeck, setDropDeck] = useState<'A' | 'B'>('A');
+  const [dropLang, setDropLang] = useState<string>('id-ID');
+  const [dropVoiceId, setDropVoiceId] = useState<string>('');
+  const [dropText, setDropText] = useState<string>('VZ Media Studio Live Mix — put your hands up!');
+  const [dropBusy, setDropBusy] = useState(false);
+
+  const dropVoices = useMemo(() => getVoicesForLanguage(dropLang), [dropLang]);
+
+  useEffect(() => {
+    if (dropVoices.length > 0 && !dropVoices.some((v) => v.id === dropVoiceId)) {
+      setDropVoiceId(dropVoices[0].id);
+    }
+  }, [dropVoices, dropVoiceId]);
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const fileInputARef = useRef<HTMLInputElement | null>(null);
@@ -122,6 +143,66 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   const audioElemBRef = useRef<HTMLAudioElement | null>(null);
   const recordedSamplesLRef = useRef<number[]>([]);
   const recordedSamplesRRef = useRef<number[]>([]);
+
+  const loadVoiceDropIntoDeck = useCallback(
+    (deckId: 'A' | 'B', srcUrl: string, title: string, durationSec = 5) => {
+      const elem = deckId === 'A' ? audioElemARef.current : audioElemBRef.current;
+      if (elem) {
+        elem.src = srcUrl;
+        elem.load();
+      }
+      const setter = deckId === 'A' ? setDeckA : setDeckB;
+      setter((prev) => ({
+        ...prev,
+        trackTitle: title.slice(0, 32),
+        artist: isId ? 'Voice Drop Studio' : 'Studio Voice Drop',
+        sourceKind: 'file',
+        durationSec: Math.max(2, durationSec),
+        isPlaying: false,
+        positionSec: 0,
+      }));
+      setStatusMsg(
+        isId
+          ? `Voice Drop "${title.slice(0, 28)}" berhasil dimuat ke Deck ${deckId}.`
+          : `Voice Drop "${title.slice(0, 28)}" loaded onto Deck ${deckId}.`
+      );
+    },
+    [isId]
+  );
+
+  // Hydrate TTS voice drops handed off from /voice
+  useEffect(() => {
+    const handoff = consumeVoiceStudioHandoff<VoiceStudioHandoffPayload>('mixer-');
+    if (!handoff || !handoff.audioDataUrl) return;
+    const targetDeck: 'A' | 'B' = handoff.kind === 'mixer-deck-b' ? 'B' : 'A';
+    loadVoiceDropIntoDeck(
+      targetDeck,
+      handoff.audioDataUrl,
+      handoff.audioName || 'Voice Drop Studio',
+      handoff.audioDurationSec || 5
+    );
+  }, [loadVoiceDropIntoDeck]);
+
+  const handleGenerateVoiceDrop = async () => {
+    const clean = dropText.trim();
+    if (!clean) return;
+    setDropBusy(true);
+    try {
+      const res = await requestStudioTts({
+        text: clean,
+        langCode: dropLang,
+        voiceId: dropVoiceId,
+        speakBrowserPreview: false,
+      });
+      const estDur = Math.max(2, Math.min(20, Number((clean.split(/\s+/).length * 0.42).toFixed(1))));
+      loadVoiceDropIntoDeck(dropDeck, res.dataUrl, `Drop · ${clean.slice(0, 22)}`, estDur);
+      setVoiceDropOpen(false);
+    } catch (err) {
+      setStatusMsg(err instanceof Error ? err.message : 'Gagal membuat Voice Drop.');
+    } finally {
+      setDropBusy(false);
+    }
+  };
 
   const handleRemoteMixer = useCallback((remote: Record<string, unknown>) => {
     if (typeof remote.crossfader === 'number') setCrossfader(remote.crossfader);
@@ -722,6 +803,16 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
 
           <button
             type="button"
+            data-testid="mixer-open-voicedrop"
+            onClick={() => setVoiceDropOpen(true)}
+            className="h-8 px-3 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Mic className="w-3.5 h-3.5" />
+            <span>{isId ? 'Voice Drop TTS' : 'Voice Drop TTS'}</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenByos}
             className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
           >
@@ -934,6 +1025,97 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
         }
         onJumpToAnchor={handleJumpToAnchor}
       />
+      {voiceDropOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={isId ? 'Buat Voice Drop DJ' : 'Create DJ Voice Drop'}
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 dark:border-[#232732] bg-white dark:bg-[#13161C] p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-white">
+                {isId ? 'Buat Voice Drop TTS ke Deck' : 'Generate TTS Voice Drop'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setVoiceDropOpen(false)}
+                aria-label={isId ? 'Tutup dialog' : 'Close dialog'}
+                className="p-1 text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {(['A', 'B'] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDropDeck(d)}
+                  className={`h-9 rounded-lg border text-xs font-semibold cursor-pointer ${
+                    dropDeck === d
+                      ? 'border-[#2563EB] bg-blue-50 dark:bg-blue-500/15 text-[#2563EB] dark:text-blue-300'
+                      : 'border-slate-200 dark:border-[#2A303E] text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  Deck {d}
+                </button>
+              ))}
+            </div>
+
+            <GlobalLanguagePicker
+              id="mixer-voicedrop-lang"
+              label={isId ? 'Bahasa Voice Drop' : 'Voice Drop Language'}
+              value={dropLang}
+              onChange={setDropLang}
+              lang={lang}
+              capabilityMode="tts"
+            />
+
+            <div>
+              <label htmlFor="mixer-drop-voice" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                {isId ? 'Karakter Suara' : 'Voice Character'}
+              </label>
+              <select
+                id="mixer-drop-voice"
+                value={dropVoiceId}
+                onChange={(e) => setDropVoiceId(e.target.value)}
+                className="w-full h-9 px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#0E1117] text-xs"
+              >
+                {dropVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
+              <label htmlFor="mixer-drop-text" className="block text-xs font-medium text-slate-600 dark:text-slate-300 mb-1">
+                {isId ? 'Kalimat DJ Tag / Intro' : 'DJ Tag / Intro Line'}
+              </label>
+              <textarea
+                id="mixer-drop-text"
+                rows={2}
+                value={dropText}
+                onChange={(e) => setDropText(e.target.value)}
+                className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#0E1117] text-xs"
+              />
+            </div>
+
+            <button
+              type="button"
+              disabled={dropBusy}
+              onClick={handleGenerateVoiceDrop}
+              className="w-full h-10 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {dropBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Volume2 className="w-4 h-4" />}
+              <span>{isId ? `Buat & Muat ke Deck ${dropDeck}` : `Generate & Load Deck ${dropDeck}`}</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -33,6 +33,7 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
     { id: 'studio-multimedia', label: t.nav.multimedia, path: '/multimedia' },
     { id: 'studio-design', label: t.nav.design, path: '/design' },
     { id: 'studio-mixer', label: t.nav.mixer, path: '/mixer' },
+    { id: 'studio-voice', label: t.nav.voice, path: '/voice' },
     { id: 'studio-storage', label: t.nav.storage, path: '/storage' },
     { id: 'studio-docs', label: t.nav.docs, path: '/docs' },
   ];
@@ -58,7 +59,7 @@ export const StudioTopBar: React.FC<StudioTopBarProps> = ({
         {/* Zone 2: Concise single-line text nav links (lg+ prevents crowding on 768px–1023px split viewports) */}
         <nav
           aria-label="Navigasi VZ Studio"
-          className="hidden lg:flex items-center gap-5 text-sm font-medium"
+          className="hidden lg:flex items-center gap-4 text-sm font-medium"
         >
           {navItems.map((item) => {
             const isActive = activePreset === item.id;

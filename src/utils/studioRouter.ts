@@ -18,7 +18,7 @@ export function normalizeSlugSegment(raw: string | undefined | null): string | n
   return cleaned || null;
 }
 
-export function generateProjectSlug(prefix: 'design' | 'video' | 'mix' | 'board' | 'photo'): string {
+export function generateProjectSlug(prefix: 'design' | 'video' | 'mix' | 'board' | 'photo' | 'voice'): string {
   const rand = Math.random().toString(36).slice(2, 8);
   const stamp = Date.now().toString(36).slice(-4);
   return `${prefix}-${stamp}${rand}`;
@@ -141,6 +141,18 @@ export function resolveStudioRoute(params: {
     };
   }
 
+  if (first === 'voice' || first === 'subtitle' || first === 'tts' || first === 'dubbing') {
+    return {
+      preset: 'studio-voice',
+      worker: 'vzstudio',
+      surface: 'studio',
+      slug: normalizeSlugSegment(second),
+      subPath: rawPath,
+      isStandalonePhotoHost: false,
+      canonicalDomain: 'studio.vz.gay',
+    };
+  }
+
   if (first === 'storage' || first === 'cloud') {
     return {
       preset: 'studio-storage',
@@ -211,6 +223,10 @@ export function resolveDocumentTitleForRoute(route: ResolvedStudioRoute, lang: '
       return isId
         ? `Studio Mixer & DJ${route.slug ? ` · ${route.slug}` : ''} — VZ Studio`
         : `Audio Mixer & DJ Studio${route.slug ? ` · ${route.slug}` : ''} — VZ Studio`;
+    case 'studio-voice':
+      return isId
+        ? `Studio Suara & CC${route.slug ? ` · ${route.slug}` : ''} — VZ Studio`
+        : `Voice & CC Studio${route.slug ? ` · ${route.slug}` : ''} — VZ Studio`;
     case 'studio-storage':
       return isId ? 'Penyimpanan Cloud Saya — VZ Studio' : 'My Cloud Storage — VZ Studio';
     case 'studio-docs':

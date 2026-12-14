@@ -38,6 +38,9 @@ id = "replace-with-kv-id"
 binding = "MEDIA_TEMP_R2"
 bucket_name = "vz-studio-temp"
 
+[ai]
+binding = "AI"
+
 [[durable_objects.bindings]]
 name = "STUDIO_COLLAB_DO"
 class_name = "StudioCollabRoomDO"

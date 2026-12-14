@@ -12,6 +12,7 @@ import { DesignStudioView } from './components/studio/DesignStudioView';
 import { MultimediaStudioView } from './components/studio/MultimediaStudioView';
 import { StudioHubView } from './components/studio/StudioHubView';
 import { StudioTopBar } from './components/studio/StudioTopBar';
+import { VoiceStudioView } from './components/studio/VoiceStudioView';
 import type { AuthSessionUser, Language, ThemeMode } from './types/converter';
 import type { ConnectedByosProfile } from './types/studio';
 import { loadSavedByosProfiles, saveByosProfiles } from './utils/byosStorageEngine';
@@ -351,6 +352,14 @@ export default function App() {
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
             onOpenAuth={() => setAuthModalOpen(true)}
+          />
+        )}
+
+        {route.preset === 'studio-voice' && (
+          <VoiceStudioView
+            projectSlug={route.slug || 'narasi-studio'}
+            lang={lang}
+            onNavigate={navigate}
           />
         )}
 
