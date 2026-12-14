@@ -1,12 +1,12 @@
 # ==============================================================================
 # VZ Media Studio (studio.vz.gay) — Root Cloudflare Worker Configuration
-# Monorepo Multi-Worker Architecture (6 Workers on zone vz.gay, AAAA 100:: Proxied):
-#   1. vzstudio            -> studio.vz.gay/*            (Root / Portal Hub — UI 1)
-#   2. vzstudio-multimedia -> studio.vz.gay/multimedia/* (Video & Audio Editor — UI 1)
-#   3. vzstudio-design     -> studio.vz.gay/design/*     (Photo & Graphic Canvas — UI 1)
-#   4. vzstudio-mixer      -> studio.vz.gay/mixer/*      (Virtual DJ & Mixer — UI 1)
-#   5. vzmedia             -> media.vz.gay/*             (Headless Temp Preview — NO UI)
-#   6. vzphotos            -> photo.vz.gay/* & photos.vz.gay/* (Standalone Photo Board — UI 2)
+# Monorepo Multi-Worker Architecture (6 Workers on zone vz.gay, 4 web hosts: studio(s), photo(s) + headless media):
+#   1. vzstudio            -> studio.vz.gay/* & studios.vz.gay/*                       (Root / Hub & /voice/* — UI 1)
+#   2. vzstudio-multimedia -> studio(s).vz.gay/multimedia & studio(s).vz.gay/multimedia/* (Video & Audio Editor — UI 1)
+#   3. vzstudio-design     -> studio(s).vz.gay/design & studio(s).vz.gay/design/*      (Photo & Graphic Canvas — UI 1)
+#   4. vzstudio-mixer      -> studio(s).vz.gay/mixer & studio(s).vz.gay/mixer/*        (Virtual DJ & Mixer — UI 1)
+#   5. vzmedia             -> media.vz.gay/*                                           (Headless Temp Preview — NO UI)
+#   6. vzphotos            -> photo.vz.gay/* & photos.vz.gay/*                         (Standalone Photo Board — UI 2)
 #
 # Deploy individual workers:
 #   npx wrangler deploy                                   (deploys vzstudio from root)
@@ -46,9 +46,10 @@ binding = "ASSETS"
 not_found_handling = "single-page-application"
 run_worker_first = true
 
-# ── Cloudflare Zone Route (vz.gay uses AAAA 100:: Proxied — route type ONLY) ──
+# ── Cloudflare Zone Routes (vz.gay uses AAAA 100:: Proxied — route type ONLY) ─
 routes = [
-  { pattern = "studio.vz.gay/*", zone_name = "vz.gay" }
+  { pattern = "studio.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "studios.vz.gay/*", zone_name = "vz.gay" }
 ]
 
 # ── D1 Database (Collab Rooms, Ephemeral Media Index, Photo Boards & Handoffs) ─
@@ -99,12 +100,30 @@ service = "vzdashboard"
 binding = "VZMEDIA"
 service = "vzmedia"
 
+[[services]]
+binding = "VZMULTIMEDIA"
+service = "vzstudio-multimedia"
+
+[[services]]
+binding = "VZDESIGN"
+service = "vzstudio-design"
+
+[[services]]
+binding = "VZMIXER"
+service = "vzstudio-mixer"
+
+[[services]]
+binding = "VZPHOTOS"
+service = "vzphotos"
+
 # ── Public Non-Secret Environment Variables ───────────────────────────────────
 [vars]
 APP_URL = "https://studio.vz.gay"
 STUDIO_ORIGIN = "https://studio.vz.gay"
+STUDIOS_ORIGIN = "https://studios.vz.gay"
 MEDIA_ORIGIN = "https://media.vz.gay"
 PHOTO_ORIGIN = "https://photo.vz.gay"
+PHOTOS_ORIGIN = "https://photos.vz.gay"
 VIDEO_ORIGIN = "https://video.vz.gay"
 VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
 VZ_OIDC_CLIENT_ID = "vzstudio"
@@ -113,6 +132,8 @@ AUTH_COOKIE_NAME = "vz_studio_session"
 VZ_MYACCOUNT_URL = "https://myaccount.vz.gay"
 DESK_ORIGIN = "https://desk.vz.gay"
 BUILDER_ORIGIN = "https://builder.vz.gay"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
+TURNSTILE_EXPECTED_HOSTNAMES = "studio.vz.gay,studios.vz.gay,photo.vz.gay,photos.vz.gay,media.vz.gay,vz.gay"
 TEMP_RETENTION_SECONDS = "10800"
 R2_CDN_URL = "https://studio.vz.cdn.jajanserver.biz.id"
 FFMPEG_ROUTING_MODE = "auto_rotate_hybrid"
@@ -123,7 +144,8 @@ HYBRID_SOFT_CAP_RATIO = "0.85"
 
 # Secrets (configure via `wrangler secret put <KEY>` — NEVER commit values):
 # - SESSION_SECRET            (Unique 32+ byte secret for HttpOnly session cookies)
-# - INTERNAL_RPC_SECRET       (Shared internal RPC secret with accounts.vz.gay / video.vz.gay)
+# - INTERNAL_RPC_SECRET       (Shared internal RPC secret for trusted cross-worker Service Binding bypass)
+# - TURNSTILE_SECRET_KEY      (Cloudflare Turnstile Managed secret key matching site key 0x4AAAAAAGWaOorjmzmCqhEP)
 # - MEDIA_WORKER_URL          (Optional Azure Container Apps FFmpeg overflow endpoint)
 # - MEDIA_WORKER_SECRET       (HMAC secret for hybrid Azure container offload)
 # - CALLBACK_HMAC_SECRET      (HMAC secret for signed internal R2 temp upload callbacks)

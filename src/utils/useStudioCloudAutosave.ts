@@ -38,6 +38,8 @@ export interface UseStudioCloudAutosaveOptions<T extends Record<string, unknown>
   title: string;
   state: T;
   canEdit: boolean;
+  /** When false (e.g. offline PWA or unauthenticated guest in production), drafts stay strictly local. */
+  cloudSyncEnabled?: boolean;
   actorName: string;
   onHydrateState: (restored: T, meta: { source: 'cloud' | 'local-draft' | 'revision'; revision: number }) => void;
   debounceMs?: number;
@@ -89,6 +91,7 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
     title,
     state,
     canEdit,
+    cloudSyncEnabled = true,
     actorName,
     onHydrateState,
     debounceMs = 1500,
@@ -113,12 +116,14 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
   const titleRef = useRef<string>(title);
   const actorNameRef = useRef<string>(actorName);
   const canEditRef = useRef<boolean>(canEdit);
+  const cloudSyncRef = useRef<boolean>(cloudSyncEnabled);
   const onHydrateRef = useRef(onHydrateState);
 
   stateRef.current = state;
   titleRef.current = title;
   actorNameRef.current = actorName;
   canEditRef.current = canEdit;
+  cloudSyncRef.current = cloudSyncEnabled;
   onHydrateRef.current = onHydrateState;
 
   const draftKey = serializeStudioDraftKey(studioKind, projectSlug, actorName || 'default');
@@ -141,6 +146,23 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
       }
 
       const payloadHash = computeStudioPayloadFingerprint(currentState);
+      if (!cloudSyncRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        const nowIso = new Date().toISOString();
+        writeLocalDraft(draftKey, {
+          kind: studioKind,
+          slug: projectSlug,
+          title: titleRef.current,
+          payloadHash,
+          savedAt: nowIso,
+          revision: revisionRef.current,
+          state: currentState,
+        });
+        lastSavedHashRef.current = payloadHash;
+        setLastSavedAt(nowIso);
+        setStatus('local-only');
+        return true;
+      }
+
       if (!opts?.force && !opts?.isNamedSnapshot && payloadHash === lastSavedHashRef.current && revisionRef.current > 0) {
         setStatus('saved');
         return true;
@@ -254,6 +276,23 @@ export function useStudioCloudAutosave<T extends Record<string, unknown>>(
 
     const hydrate = async () => {
       const localDraft = readLocalDraft(draftKey);
+      if (!cloudSyncRef.current || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+        if (localDraft && localDraft.state) {
+          const draftHash = computeStudioPayloadFingerprint(localDraft.state);
+          suppressNextFingerprintRef.current = draftHash;
+          lastSavedHashRef.current = draftHash;
+          onHydrateRef.current(localDraft.state as T, {
+            source: 'local-draft',
+            revision: localDraft.revision || 0,
+          });
+          setLastSavedAt(localDraft.savedAt);
+        } else {
+          lastSavedHashRef.current = computeStudioPayloadFingerprint(stateRef.current);
+        }
+        hydratedRef.current = true;
+        setStatus('local-only');
+        return;
+      }
       try {
         const res = await fetch(apiUrl, { cache: 'no-store' });
         const json = (await res.json().catch(() => null)) as StudioAutosaveGetResponse | null;

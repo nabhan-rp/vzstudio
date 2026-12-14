@@ -83,7 +83,19 @@ import {
   sanitizeSsoReturnTo,
 } from '../../src/utils/vzAccountsClient';
 
-export interface StudioWorkerEnv extends D1ShardBindingsEnv {
+import {
+  isProductionAccessEnforced,
+} from '../../src/utils/accessPolicy';
+import {
+  enforceProductionApiGuard,
+  extractClientIpFromHeaders,
+  extractTurnstileTokenFromRequest,
+  resolveTurnstileSiteKey,
+  sharedServerRateQuotaTracker,
+  type ProductionGuardEnvLike,
+} from '../../src/utils/turnstileServerGuard';
+
+export interface StudioWorkerEnv extends D1ShardBindingsEnv, ProductionGuardEnvLike {
   ASSETS?: { fetch(req: Request): Promise<Response> };
   STUDIO_KV?: {
     get(key: string): Promise<string | null>;
@@ -101,6 +113,12 @@ export interface StudioWorkerEnv extends D1ShardBindingsEnv {
   VZDASHBOARD?: VzServiceBindingFetcher;
   /** Cloudflare Service Binding to `vzmedia` (media.vz.gay) */
   VZMEDIA?: VzServiceBindingFetcher;
+  /** Cross-worker monorepo Service Bindings (bypass Turnstile safely via internal RPC) */
+  VZSTUDIO?: VzServiceBindingFetcher;
+  VZMULTIMEDIA?: VzServiceBindingFetcher;
+  VZDESIGN?: VzServiceBindingFetcher;
+  VZMIXER?: VzServiceBindingFetcher;
+  VZPHOTOS?: VzServiceBindingFetcher;
   APP_URL?: string;
   VZ_ACCOUNTS_ISSUER?: string;
   VZ_OIDC_CLIENT_ID?: string;
@@ -136,6 +154,7 @@ interface StoredEdgePkceTx {
 
 const ALLOWED_PROD_REDIRECT_ORIGINS = new Set([
   'https://studio.vz.gay',
+  'https://studios.vz.gay',
   'https://photo.vz.gay',
   'https://photos.vz.gay',
   'https://media.vz.gay',
@@ -968,7 +987,61 @@ export async function handleHeadlessMediaRequest(
   }
 
   if (path === '/api/v1/video/handoff' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as Parameters<typeof buildVzVideoHandoffManifest>[0] | null;
+    const rawBody = (await request.json().catch(() => null)) as
+      | (Parameters<typeof buildVzVideoHandoffManifest>[0] & Record<string, unknown>)
+      | null;
+    const sessionSecret = getWorkerSessionSecret(env);
+    let isAuthenticated = false;
+    let isAdmin = false;
+    let userSub: string | null = null;
+    if (sessionSecret) {
+      const cookieName = resolveSurfaceCookieName('studio', env.AUTH_COOKIE_NAME);
+      const resolvedAuth = await resolveEffectiveAuthHeader(
+        request.headers.get('Authorization'),
+        request.headers.get('Cookie'),
+        sessionSecret,
+        cookieName
+      );
+      if (resolvedAuth.authHeader) {
+        const user = await verifyVzAccountsBearerToken(resolvedAuth.authHeader, {
+          accountsIssuer: getWorkerIssuer(env),
+          expectedAudience: getWorkerClientId(env),
+          vzAccountsBinding: env.VZACCOUNTS,
+          internalRpcSecret: env.INTERNAL_RPC_SECRET,
+          adminEmails: env.ADMIN_EMAILS,
+          allowLocalDevFallback: false,
+        });
+        isAuthenticated = user.isAuthenticated;
+        isAdmin = Boolean(user.isAdmin);
+        userSub = user.sub || null;
+      }
+    }
+    const guard = await enforceProductionApiGuard({
+      featureId: 'video_handoff',
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated,
+      isAdmin,
+      userSub,
+      turnstileToken: extractTurnstileTokenFromRequest(request.headers, rawBody),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+    if (!guard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: guard.error,
+          loginRequired: Boolean(guard.loginRequired),
+          turnstileRequired: Boolean(guard.turnstileRequired),
+          turnstileAction: guard.turnstileAction,
+        },
+        { status: guard.status }
+      );
+    }
+
+    const body = rawBody;
     if (!body || !body.title || !body.sourceProjectSlug) {
       return Response.json({ ok: false, error: 'title and sourceProjectSlug are required' }, { status: 400 });
     }
@@ -1000,6 +1073,57 @@ export async function handleHeadlessMediaRequest(
   }
 
   if (path === '/api/v1/media/temp-upload' && request.method === 'POST') {
+    const sessionSecret = getWorkerSessionSecret(env);
+    let isAuthenticated = false;
+    let isAdmin = false;
+    let userSub: string | null = null;
+    if (sessionSecret) {
+      const cookieName = resolveSurfaceCookieName('studio', env.AUTH_COOKIE_NAME);
+      const resolvedAuth = await resolveEffectiveAuthHeader(
+        request.headers.get('Authorization'),
+        request.headers.get('Cookie'),
+        sessionSecret,
+        cookieName
+      );
+      if (resolvedAuth.authHeader) {
+        const user = await verifyVzAccountsBearerToken(resolvedAuth.authHeader, {
+          accountsIssuer: getWorkerIssuer(env),
+          expectedAudience: getWorkerClientId(env),
+          vzAccountsBinding: env.VZACCOUNTS,
+          internalRpcSecret: env.INTERNAL_RPC_SECRET,
+          adminEmails: env.ADMIN_EMAILS,
+          allowLocalDevFallback: false,
+        });
+        isAuthenticated = user.isAuthenticated;
+        isAdmin = Boolean(user.isAdmin);
+        userSub = user.sub || null;
+      }
+    }
+    const guard = await enforceProductionApiGuard({
+      featureId: 'media_temp_upload',
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated,
+      isAdmin,
+      userSub,
+      turnstileToken: extractTurnstileTokenFromRequest(request.headers, null),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+    if (!guard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: guard.error,
+          loginRequired: Boolean(guard.loginRequired),
+          turnstileRequired: Boolean(guard.turnstileRequired),
+          turnstileAction: guard.turnstileAction,
+        },
+        { status: guard.status }
+      );
+    }
+
     if (!env.MEDIA_TEMP_R2) {
       return Response.json({ ok: false, error: 'Temporary media bucket unavailable' }, { status: 503 });
     }
@@ -1125,6 +1249,49 @@ export async function handleStudioWorkerFetch(
 
   const url = new URL(request.url);
 
+  // Public lightweight access policy probe (never exposes secrets or internals)
+  if (request.method === 'GET' && url.pathname === '/api/v1/access/policy') {
+    const enforced = isProductionAccessEnforced(url.hostname);
+    const surface = resolveWorkerAuthSurface(request, env, preset);
+    const sessionSecret = getWorkerSessionSecret(env);
+    let isAuthenticated = false;
+    let userSub: string | null = null;
+    if (sessionSecret) {
+      const cookieName = resolveSurfaceCookieName(surface, env.AUTH_COOKIE_NAME);
+      const eff = await resolveEffectiveAuthHeader(
+        request.headers.get('Authorization'),
+        request.headers.get('Cookie'),
+        sessionSecret,
+        cookieName
+      );
+      if (eff.authHeader) {
+        const verified = await verifyVzAccountsBearerToken(eff.authHeader, {
+          accountsIssuer: getWorkerIssuer(env),
+          expectedAudience: getWorkerClientId(env),
+          vzAccountsBinding: env.VZACCOUNTS,
+          internalRpcSecret: env.INTERNAL_RPC_SECRET,
+          adminEmails: env.ADMIN_EMAILS,
+          allowLocalDevFallback: false,
+        });
+        isAuthenticated = verified.isAuthenticated;
+        userSub = verified.sub || null;
+      }
+    }
+    const dailyLimit = Math.max(10, Number(env.DAILY_AI_QUOTA_CREDITS || 120));
+    const quota = userSub ? sharedServerRateQuotaTracker.getDailyAiQuota(userSub, dailyLimit) : null;
+    return Response.json(
+      {
+        ok: true,
+        enforced,
+        turnstileSiteKey: resolveTurnstileSiteKey(env),
+        isAuthenticated,
+        quotaRemaining: quota?.remaining ?? null,
+        quotaLimit: quota?.limit ?? null,
+      },
+      { headers: { 'Cache-Control': 'private, no-store' } }
+    );
+  }
+
   // Serve fresh studio.vz.gay crawler manifests directly at the edge
   if (preset !== 'photo' && request.method === 'GET' && url.pathname === '/sitemap.xml') {
     return new Response(buildStudioSitemapXml(), {
@@ -1144,6 +1311,8 @@ export async function handleStudioWorkerFetch(
   }
 
   // Forward headless media/video APIs via Service Binding to `vzmedia`
+  // Only internal trusted calls initiated by this Worker (not arbitrary unauthenticated public requests)
+  // attach the verified service caller header; client auth & Turnstile headers pass through transparently.
   if (
     (url.pathname.startsWith('/api/v1/media/') || url.pathname.startsWith('/api/v1/video/')) &&
     env.VZMEDIA
@@ -1360,6 +1529,7 @@ async function handleWorkerStudioAutosaveRoutes(
     }
 
     let actorSub: string | null = null;
+    let actorIsAdmin = false;
     let resolvedActorName = String(body.actorName || 'Kreator VZ').trim().slice(0, 64) || 'Kreator VZ';
     const sessionSecret = getWorkerSessionSecret(env);
     if (sessionSecret) {
@@ -1381,9 +1551,35 @@ async function handleWorkerStudioAutosaveRoutes(
         });
         if (user.isAuthenticated && user.sub) {
           actorSub = user.sub;
+          actorIsAdmin = Boolean(user.isAdmin);
           if (user.name) resolvedActorName = user.name.slice(0, 64);
         }
       }
+    }
+
+    const autosaveGuard = await enforceProductionApiGuard({
+      featureId: 'cloud_autosave',
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated: Boolean(actorSub),
+      isAdmin: actorIsAdmin,
+      userSub: actorSub,
+      turnstileToken: extractTurnstileTokenFromRequest(request.headers, body as Record<string, unknown>),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+    if (!autosaveGuard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: autosaveGuard.error,
+          loginRequired: Boolean(autosaveGuard.loginRequired),
+          turnstileRequired: Boolean(autosaveGuard.turnstileRequired),
+          turnstileAction: autosaveGuard.turnstileAction,
+        },
+        { status: autosaveGuard.status, headers: privateHeaders }
+      );
     }
 
     const isNamed = Boolean(body.isNamedSnapshot);

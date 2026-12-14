@@ -6,31 +6,57 @@ import {
   Disc3,
   Film,
   Layers,
+  Lock,
   Users,
 } from 'lucide-react';
 import { STUDIO_MEDIA_ASSETS, STUDIO_UI_COPY } from '../../data/studioCatalog';
 import type { Language } from '../../types/converter';
 import type { ConnectedByosProfile } from '../../types/studio';
+import { shouldShowProductionLoginLock, type StudioFeatureId } from '../../utils/accessPolicy';
 import { generateProjectSlug } from '../../utils/studioRouter';
 
 interface StudioHubViewProps {
   lang: Language;
   byosProfiles: ConnectedByosProfile[];
   onNavigate: (path: string) => void;
+  isAuthenticated?: boolean;
+  onRequireFeatureLogin?: (featureId: StudioFeatureId) => void;
 }
 
 export const StudioHubView: React.FC<StudioHubViewProps> = ({
   lang,
   byosProfiles,
   onNavigate,
+  isAuthenticated = false,
+  onRequireFeatureLogin,
 }) => {
   const isId = lang === 'id';
   const t = STUDIO_UI_COPY[lang];
   const [collabSlug, setCollabSlug] = useState('');
   const [collabStudio, setCollabStudio] = useState<'design' | 'multimedia' | 'mixer'>('design');
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isVoiceLocked = shouldShowProductionLoginLock({
+    featureId: 'voice_stt',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isByosLocked = shouldShowProductionLoginLock({
+    featureId: 'byos_sync',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isCollabLocked = shouldShowProductionLoginLock({
+    featureId: 'collab_realtime',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
 
   const handleJoinCollabRoom = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isCollabLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('collab_realtime');
+      return;
+    }
     const cleaned = collabSlug
       .trim()
       .toLowerCase()
@@ -148,11 +174,18 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('/storage')}
+              onClick={() => {
+                if (isByosLocked && onRequireFeatureLogin) {
+                  onRequireFeatureLogin('byos_sync');
+                  return;
+                }
+                onNavigate('/storage');
+              }}
               className="h-11 px-5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-white dark:bg-[#151923] hover:bg-slate-50 dark:hover:bg-[#1E2433] text-slate-800 dark:text-slate-100 text-sm font-semibold transition-colors inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
             >
               <Cloud className="w-4 h-4 text-[#2563EB] dark:text-blue-400" />
               <span>{t.hubSecondaryCta}</span>
+              {isByosLocked && <Lock className="w-3.5 h-3.5 opacity-70" />}
             </button>
           </div>
         </div>
@@ -229,6 +262,7 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
                     onClick={() => onNavigate(mod.path)}
                     className="w-full h-10 px-4 rounded-lg bg-slate-900 hover:bg-[#2563EB] dark:bg-[#1E2432] dark:hover:bg-[#2563EB] text-white text-sm font-semibold transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
+                    {mod.id === 'voice' && isVoiceLocked && <Lock className="w-3.5 h-3.5 opacity-80" />}
                     <span>{mod.cta}</span>
                     <ArrowRight className="w-4 h-4" />
                   </button>
@@ -274,9 +308,10 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
             />
             <button
               type="submit"
-              className="h-10 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              className="h-10 px-4 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] text-white text-sm font-semibold transition-colors inline-flex items-center justify-center gap-1.5 whitespace-nowrap cursor-pointer"
             >
-              {isId ? 'Masuk Ruang' : 'Enter Room'}
+              {isCollabLocked && <Lock className="w-3.5 h-3.5 opacity-85" />}
+              <span>{isId ? 'Masuk Ruang' : 'Enter Room'}</span>
             </button>
           </div>
         </form>
@@ -296,9 +331,16 @@ export const StudioHubView: React.FC<StudioHubViewProps> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate('/storage')}
+              onClick={() => {
+                if (isByosLocked && onRequireFeatureLogin) {
+                  onRequireFeatureLogin('byos_sync');
+                  return;
+                }
+                onNavigate('/storage');
+              }}
               className="flex-1 h-10 px-4 rounded-lg border border-slate-200 dark:border-[#2A303E] hover:bg-slate-50 dark:hover:bg-[#1E2432] text-sm font-semibold text-slate-800 dark:text-slate-100 transition-colors inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
             >
+              {isByosLocked && <Lock className="w-3.5 h-3.5 opacity-70" />}
               <span>{isId ? 'Kelola Penyimpanan Cloud' : 'Manage Cloud Storage'}</span>
               <ArrowRight className="w-4 h-4" />
             </button>

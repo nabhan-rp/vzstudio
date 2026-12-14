@@ -52,6 +52,11 @@ import {
   resolveCollabDbPair,
   type D1DatabaseLike,
 } from './d1ShardRouter';
+import {
+  enforceProductionApiGuard,
+  extractClientIpFromHeaders,
+  extractTurnstileTokenFromRequest,
+} from '../../src/utils/turnstileServerGuard';
 import type { StudioWorkerEnv } from './studioWorkerRuntime';
 
 const LOCK_TTL_MS = 30_000;
@@ -451,9 +456,35 @@ export async function handleWorkerCollabRoutes(
     );
   }
 
-  // All mutating routes require CSRF guard
-  if (request.method !== 'GET' && !verifyMutationCsrfGuard(request).allowed) {
-    return Response.json({ ok: false, error: 'Permintaan lintas origin ditolak.' }, { status: 403 });
+  // All mutating routes require CSRF guard + Production Akun VZ Access Level & Anti-Spam
+  if (request.method !== 'GET') {
+    if (!verifyMutationCsrfGuard(request).allowed) {
+      return Response.json({ ok: false, error: 'Permintaan lintas origin ditolak.' }, { status: 403 });
+    }
+    const collabGuard = await enforceProductionApiGuard({
+      featureId: 'collab_realtime',
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated: caller.isAuthenticated,
+      isAdmin: caller.isAdmin,
+      userSub: caller.sub || null,
+      turnstileToken: extractTurnstileTokenFromRequest(request.headers, null),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+    if (!collabGuard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: collabGuard.error,
+          loginRequired: Boolean(collabGuard.loginRequired),
+          turnstileRequired: Boolean(collabGuard.turnstileRequired),
+          turnstileAction: collabGuard.turnstileAction,
+        },
+        { status: collabGuard.status, headers: { 'Cache-Control': 'private, no-store' } }
+      );
+    }
   }
 
   // POST ticket

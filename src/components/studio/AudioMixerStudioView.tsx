@@ -39,6 +39,12 @@ import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
 import { GlobalLanguagePicker } from './GlobalLanguagePicker';
 import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
+import { TurnstileManagedWidget } from '../access/TurnstileManagedWidget';
+import {
+  resolveClientTurnstileMode,
+  shouldShowProductionLoginLock,
+  type StudioFeatureId,
+} from '../../utils/accessPolicy';
 import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
 interface AudioMixerStudioViewProps {
@@ -48,6 +54,8 @@ interface AudioMixerStudioViewProps {
   byosProfiles: ConnectedByosProfile[];
   onOpenByos: () => void;
   onOpenAuth?: () => void;
+  isAuthenticated?: boolean;
+  onRequireFeatureLogin?: (featureId: StudioFeatureId) => void;
 }
 
 const INITIAL_DECK_A: DjDeckState = {
@@ -108,8 +116,37 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   byosProfiles,
   onOpenByos,
   onOpenAuth,
+  isAuthenticated = false,
+  onRequireFeatureLogin,
 }) => {
   const isId = lang === 'id';
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isVoiceDropLocked = shouldShowProductionLoginLock({
+    featureId: 'mixer_voice_drop',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isCloudLocked = shouldShowProductionLoginLock({
+    featureId: 'cloud_autosave',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isCollabLocked = shouldShowProductionLoginLock({
+    featureId: 'collab_realtime',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isByosLocked = shouldShowProductionLoginLock({
+    featureId: 'byos_sync',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const voiceDropTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'mixer_voice_drop',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+
   const [deckA, setDeckA] = useState<DjDeckState>(INITIAL_DECK_A);
   const [deckB, setDeckB] = useState<DjDeckState>(INITIAL_DECK_B);
   const [crossfader, setCrossfader] = useState(0); // -1 (A) .. 0 .. +1 (B)
@@ -127,6 +164,8 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   const [dropVoiceId, setDropVoiceId] = useState<string>('');
   const [dropText, setDropText] = useState<string>('VZ Media Studio Live Mix — put your hands up!');
   const [dropBusy, setDropBusy] = useState(false);
+  const [dropTurnstileToken, setDropTurnstileToken] = useState<string | null>(null);
+  const [dropTurnstileReset, setDropTurnstileReset] = useState(0);
 
   const dropVoices = useMemo(() => getVoicesForLanguage(dropLang), [dropLang]);
 
@@ -184,8 +223,20 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
   }, [loadVoiceDropIntoDeck]);
 
   const handleGenerateVoiceDrop = async () => {
+    if (isVoiceDropLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('mixer_voice_drop');
+      return;
+    }
     const clean = dropText.trim();
     if (!clean) return;
+    if (voiceDropTurnstileMode === 'managed_explicit' && !dropTurnstileToken) {
+      setStatusMsg(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum membuat Voice Drop.'
+          : 'Please complete the quick security check before generating a Voice Drop.'
+      );
+      return;
+    }
     setDropBusy(true);
     try {
       const res = await requestStudioTts({
@@ -193,6 +244,7 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
         langCode: dropLang,
         voiceId: dropVoiceId,
         speakBrowserPreview: false,
+        turnstileToken: dropTurnstileToken,
       });
       const estDur = Math.max(2, Math.min(20, Number((clean.split(/\s+/).length * 0.42).toFixed(1))));
       loadVoiceDropIntoDeck(dropDeck, res.dataUrl, `Drop · ${clean.slice(0, 22)}`, estDur);
@@ -201,6 +253,8 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
       setStatusMsg(err instanceof Error ? err.message : 'Gagal membuat Voice Drop.');
     } finally {
       setDropBusy(false);
+      setDropTurnstileToken(null);
+      setDropTurnstileReset((n) => n + 1);
     }
   };
 
@@ -286,6 +340,7 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
     title: `Mixer ${projectSlug}`,
     state: mixerCloudState as unknown as Record<string, unknown>,
     canEdit: collab.canEdit,
+    cloudSyncEnabled: !isCloudLocked,
     actorName: displayName || 'Kreator VZ',
     onHydrateState: handleHydrateMixerCloud,
   });
@@ -797,27 +852,47 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
             collab={collab}
             kind="mixer"
             lang={lang}
-            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenShareModal={() => {
+              if (isCollabLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('collab_realtime');
+                return;
+              }
+              setShareModalOpen(true);
+            }}
             onOpenCommentsDrawer={() => setCommentsDrawerOpen(true)}
           />
 
           <button
             type="button"
             data-testid="mixer-open-voicedrop"
-            onClick={() => setVoiceDropOpen(true)}
+            onClick={() => {
+              if (isVoiceDropLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('mixer_voice_drop');
+                return;
+              }
+              setVoiceDropOpen(true);
+            }}
             className="h-8 px-3 rounded-lg border border-blue-200 dark:border-blue-500/40 bg-blue-50/70 dark:bg-blue-500/10 text-xs font-semibold text-[#2563EB] dark:text-blue-300 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Mic className="w-3.5 h-3.5" />
             <span>{isId ? 'Voice Drop TTS' : 'Voice Drop TTS'}</span>
+            {isVoiceDropLocked && <Lock className="w-3 h-3 opacity-75" />}
           </button>
 
           <button
             type="button"
-            onClick={onOpenByos}
+            onClick={() => {
+              if (isByosLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('byos_sync');
+                return;
+              }
+              onOpenByos();
+            }}
             className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Cloud className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>Cloud ({byosProfiles.length})</span>
+            {isByosLocked && <Lock className="w-3 h-3 opacity-70" />}
           </button>
 
           <button
@@ -1103,6 +1178,15 @@ export const AudioMixerStudioView: React.FC<AudioMixerStudioViewProps> = ({
                 className="w-full p-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] bg-slate-50 dark:bg-[#0E1117] text-xs"
               />
             </div>
+
+            <TurnstileManagedWidget
+              action="voice-tts"
+              mode={voiceDropTurnstileMode}
+              resetTrigger={dropTurnstileReset}
+              onTokenChange={setDropTurnstileToken}
+              lang={lang}
+              compact
+            />
 
             <button
               type="button"

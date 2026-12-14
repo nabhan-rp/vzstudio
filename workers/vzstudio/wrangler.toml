@@ -4,9 +4,10 @@ compatibility_date = "2026-03-01"
 compatibility_flags = ["nodejs_compat", "global_fetch_strictly_public"]
 workers_dev = true
 
-# Zone route on vz.gay (AAAA 100:: Proxied)
+# Zone routes on vz.gay (AAAA 100:: Proxied — covers studio.vz.gay & studios.vz.gay including /voice/*)
 routes = [
-  { pattern = "studio.vz.gay/*", zone_name = "vz.gay" }
+  { pattern = "studio.vz.gay/*", zone_name = "vz.gay" },
+  { pattern = "studios.vz.gay/*", zone_name = "vz.gay" }
 ]
 
 [assets]
@@ -38,6 +39,9 @@ id = "replace-with-kv-id"
 binding = "MEDIA_TEMP_R2"
 bucket_name = "vz-studio-temp"
 
+[ai]
+binding = "AI"
+
 [[durable_objects.bindings]]
 name = "STUDIO_COLLAB_DO"
 class_name = "StudioCollabRoomDO"
@@ -58,12 +62,34 @@ service = "vzdashboard"
 binding = "VZMEDIA"
 service = "vzmedia"
 
+[[services]]
+binding = "VZMULTIMEDIA"
+service = "vzstudio-multimedia"
+
+[[services]]
+binding = "VZDESIGN"
+service = "vzstudio-design"
+
+[[services]]
+binding = "VZMIXER"
+service = "vzstudio-mixer"
+
+[[services]]
+binding = "VZPHOTOS"
+service = "vzphotos"
+
 [vars]
 APP_URL = "https://studio.vz.gay"
+STUDIO_ORIGIN = "https://studio.vz.gay"
+STUDIOS_ORIGIN = "https://studios.vz.gay"
+PHOTO_ORIGIN = "https://photo.vz.gay"
+PHOTOS_ORIGIN = "https://photos.vz.gay"
 VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
 VZ_OIDC_CLIENT_ID = "vzstudio"
 VZ_MYACCOUNT_URL = "https://myaccount.vz.gay"
 AUTH_SURFACE = "studio"
 AUTH_COOKIE_NAME = "vz_studio_session"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
+TURNSTILE_EXPECTED_HOSTNAMES = "studio.vz.gay,studios.vz.gay,photo.vz.gay,photos.vz.gay,media.vz.gay,vz.gay"
 TEMP_RETENTION_SECONDS = "10800"
 R2_CDN_URL = "https://studio.vz.cdn.jajanserver.biz.id"

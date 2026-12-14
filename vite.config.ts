@@ -65,10 +65,10 @@ export default defineConfig(() => {
           ],
           shortcuts: [
             {
-              name: 'Multimedia Studio',
-              short_name: 'Multimedia',
-              description: 'Buka timeline video & audio multi-track di studio.vz.gay/multimedia',
-              url: '/multimedia',
+              name: 'Audio Mixer & WebDJ (Offline)',
+              short_name: 'Mixer DJ',
+              description: 'Buka meja remix dual-deck & sampler langsung di perangkat di studio.vz.gay/mixer',
+              url: '/mixer',
               icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
             },
             {
@@ -79,10 +79,17 @@ export default defineConfig(() => {
               icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
             },
             {
-              name: 'Audio Mixer DAW',
-              short_name: 'Mixer Audio',
-              description: 'Buka DAW multitrack & rekaman audio di studio.vz.gay/mixer',
-              url: '/mixer',
+              name: 'Multimedia Studio',
+              short_name: 'Multimedia',
+              description: 'Buka timeline video & audio multi-track di studio.vz.gay/multimedia',
+              url: '/multimedia',
+              icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
+            },
+            {
+              name: 'Voice & CC Studio',
+              short_name: 'Suara & CC',
+              description: 'Transkripsi suara, subtitle, dan text-to-voice di studio.vz.gay/voice',
+              url: '/voice',
               icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
             },
           ],

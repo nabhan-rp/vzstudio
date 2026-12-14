@@ -8,6 +8,7 @@ import {
   Film,
   Languages,
   Loader2,
+  Lock,
   Mic,
   Pause,
   Play,
@@ -56,11 +57,19 @@ import {
   GLOBAL_LANGUAGE_CATALOG,
 } from '../../utils/voiceLanguageMatrix';
 import { GlobalLanguagePicker } from './GlobalLanguagePicker';
+import { TurnstileManagedWidget } from '../access/TurnstileManagedWidget';
+import {
+  resolveClientTurnstileMode,
+  shouldShowProductionLoginLock,
+  type StudioFeatureId,
+} from '../../utils/accessPolicy';
 
 interface VoiceStudioViewProps {
   projectSlug: string;
   lang: Language;
   onNavigate: (path: string) => void;
+  isAuthenticated?: boolean;
+  onRequireFeatureLogin?: (featureId: StudioFeatureId) => void;
 }
 
 type VoiceWorkspaceTab = 'stt' | 'dub' | 'tts' | 'cc';
@@ -105,9 +114,49 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   projectSlug,
   lang,
   onNavigate,
+  isAuthenticated = false,
+  onRequireFeatureLogin,
 }) => {
   const isId = lang === 'id';
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isSttLocked = shouldShowProductionLoginLock({
+    featureId: 'voice_stt',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isTranslateLocked = shouldShowProductionLoginLock({
+    featureId: 'voice_translate',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isTtsLocked = shouldShowProductionLoginLock({
+    featureId: 'voice_tts',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const sttTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'voice_stt',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const dubTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'voice_tts',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const ttsTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'voice_tts',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+
   const [activeTab, setActiveTab] = useState<VoiceWorkspaceTab>('stt');
+  const [sttTurnstileToken, setSttTurnstileToken] = useState<string | null>(null);
+  const [sttTurnstileReset, setSttTurnstileReset] = useState(0);
+  const [dubTurnstileToken, setDubTurnstileToken] = useState<string | null>(null);
+  const [dubTurnstileReset, setDubTurnstileReset] = useState(0);
+  const [ttsTurnstileToken, setTtsTurnstileToken] = useState<string | null>(null);
+  const [ttsTurnstileReset, setTtsTurnstileReset] = useState(0);
 
   // ── Shared Cue & Style State ───────────────────────────────────────────────
   const [cues, setCues] = useState<SubtitleCue[]>(INITIAL_DEMO_CUES);
@@ -355,6 +404,18 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
   };
 
   const handleRunTranscription = async (options?: { demoPreset?: 'multi-speaker-5' }) => {
+    if (isSttLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('voice_stt');
+      return;
+    }
+    if (sttTurnstileMode === 'managed_explicit' && !sttTurnstileToken) {
+      setErrorMessage(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum menjalankan transkripsi.'
+          : 'Please complete the quick security check before starting transcription.'
+      );
+      return;
+    }
     setErrorMessage(null);
     setStatusMessage(null);
     const useMultiSpeakerDemo = options?.demoPreset === 'multi-speaker-5';
@@ -389,12 +450,16 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       for (let i = 0; i < itemsToTranscribe.length; i += 1) {
         const item = itemsToTranscribe[i];
         const audioBase64 = await blobToBase64(item.blob);
+        const headers: Record<string, string> = {
+          'Content-Type': 'application/json',
+          'X-Requested-With': 'XMLHttpRequest',
+        };
+        if (i === 0 && sttTurnstileToken) {
+          headers['X-Turnstile-Token'] = sttTurnstileToken;
+        }
         const res = await fetch('/api/v1/voice/transcribe', {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-Requested-With': 'XMLHttpRequest',
-          },
+          headers,
           body: JSON.stringify({
             audioBase64,
             mimeType: item.blob.type || 'audio/wav',
@@ -403,6 +468,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
             clipId: item.id,
             timeOffsetSec: Number(cumulativeOffset.toFixed(3)),
             demoPreset: useMultiSpeakerDemo ? 'multi-speaker-5' : undefined,
+            ...(i === 0 && sttTurnstileToken ? { turnstileToken: sttTurnstileToken } : {}),
           }),
         });
         const json = (await res.json()) as {
@@ -441,11 +507,27 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       setErrorMessage(err instanceof Error ? err.message : 'Gagal mentranskripsi audio.');
     } finally {
       setIsTranscribing(false);
+      setSttTurnstileToken(null);
+      setSttTurnstileReset((n) => n + 1);
     }
   };
 
   // ── Handler: Translate Subtitle Only OR Auto-Dubbing Pipeline ───────────────
   const handleRunTranslateOrDub = async () => {
+    const reqFeature: StudioFeatureId =
+      dubOutputMode === 'subtitle-only' ? 'voice_translate' : 'voice_tts';
+    if ((isTranslateLocked || isTtsLocked) && onRequireFeatureLogin) {
+      onRequireFeatureLogin(reqFeature);
+      return;
+    }
+    if (dubTurnstileMode === 'managed_explicit' && !dubTurnstileToken) {
+      setErrorMessage(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum menjalankan terjemahan atau sulih suara.'
+          : 'Please complete the quick security check before running translation or auto-dubbing.'
+      );
+      return;
+    }
     setErrorMessage(null);
     setStatusMessage(null);
     if (cues.length === 0) {
@@ -462,16 +544,21 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
     try {
       // Step 2: Translate cues
       setDubStep(2);
+      const transHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (dubTurnstileToken) {
+        transHeaders['X-Turnstile-Token'] = dubTurnstileToken;
+      }
       const transRes = await fetch('/api/v1/voice/subtitles/translate', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
+        headers: transHeaders,
         body: JSON.stringify({
           cues,
           targetLang,
           dubbingDurationFit: dubOutputMode === 'translate-and-dub',
+          ...(dubTurnstileToken ? { turnstileToken: dubTurnstileToken } : {}),
         }),
       });
       const transJson = (await transRes.json()) as {
@@ -579,11 +666,25 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       setErrorMessage(err instanceof Error ? err.message : 'Gagal memproses terjemahan/sulih suara.');
     } finally {
       setIsProcessingDub(false);
+      setDubTurnstileToken(null);
+      setDubTurnstileReset((n) => n + 1);
     }
   };
 
   // ── Handler: Standalone TTS Synthesis ──────────────────────────────────────
   const handleSynthesizeTts = async () => {
+    if (isTtsLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('voice_tts');
+      return;
+    }
+    if (ttsTurnstileMode === 'managed_explicit' && !ttsTurnstileToken) {
+      setErrorMessage(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum membuat suara.'
+          : 'Please complete the quick security check before generating voice audio.'
+      );
+      return;
+    }
     setErrorMessage(null);
     setStatusMessage(null);
     const clean = ttsText.trim();
@@ -604,6 +705,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
         speaker1Name,
         speaker2Name,
         speakBrowserPreview: true,
+        turnstileToken: ttsTurnstileToken,
       });
       if (ttsAudioUrl && ttsAudioUrl.startsWith('blob:')) URL.revokeObjectURL(ttsAudioUrl);
       setTtsAudioUrl(URL.createObjectURL(res.blob));
@@ -619,6 +721,8 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
       setErrorMessage(err instanceof Error ? err.message : 'Gagal menghasilkan audio suara.');
     } finally {
       setIsSynthesizingTts(false);
+      setTtsTurnstileToken(null);
+      setTtsTurnstileReset((n) => n + 1);
     }
   };
 
@@ -1015,6 +1119,15 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               </span>
             </label>
 
+            <TurnstileManagedWidget
+              action="voice-transcribe"
+              mode={sttTurnstileMode}
+              resetTrigger={sttTurnstileReset}
+              onTokenChange={setSttTurnstileToken}
+              lang={lang}
+              compact
+            />
+
             <button
               type="button"
               disabled={isTranscribing}
@@ -1028,7 +1141,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 </>
               ) : (
                 <>
-                  <Wand2 className="w-4 h-4" />
+                  {isSttLocked ? <Lock className="w-4 h-4" /> : <Wand2 className="w-4 h-4" />}
                   <span>{isId ? 'Mulai Transkripsi & Buat CC' : 'Start Transcription & CC'}</span>
                 </>
               )}
@@ -1406,6 +1519,15 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               </div>
             )}
 
+            <TurnstileManagedWidget
+              action="voice-tts"
+              mode={dubTurnstileMode}
+              resetTrigger={dubTurnstileReset}
+              onTokenChange={setDubTurnstileToken}
+              lang={lang}
+              compact
+            />
+
             <button
               type="button"
               disabled={isProcessingDub}
@@ -1431,7 +1553,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 </>
               ) : (
                 <>
-                  <Wand2 className="w-4 h-4" />
+                  {isTranslateLocked || isTtsLocked ? <Lock className="w-4 h-4" /> : <Wand2 className="w-4 h-4" />}
                   <span>
                     {dubOutputMode === 'subtitle-only'
                       ? isId
@@ -1676,6 +1798,15 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
               </div>
             </div>
 
+            <TurnstileManagedWidget
+              action="voice-tts"
+              mode={ttsTurnstileMode}
+              resetTrigger={ttsTurnstileReset}
+              onTokenChange={setTtsTurnstileToken}
+              lang={lang}
+              compact
+            />
+
             <button
               type="button"
               disabled={isSynthesizingTts}
@@ -1689,7 +1820,7 @@ export const VoiceStudioView: React.FC<VoiceStudioViewProps> = ({
                 </>
               ) : (
                 <>
-                  <Volume2 className="w-4 h-4" />
+                  {isTtsLocked ? <Lock className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
                   <span>{isId ? 'Buat Audio Suara' : 'Generate Voice Audio'}</span>
                 </>
               )}

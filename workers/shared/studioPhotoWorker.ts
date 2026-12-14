@@ -23,6 +23,11 @@ import {
   type D1DatabaseLike,
   type D1ShardPair,
 } from './d1ShardRouter';
+import {
+  enforceProductionApiGuard,
+  extractClientIpFromHeaders,
+  extractTurnstileTokenFromRequest,
+} from '../../src/utils/turnstileServerGuard';
 import type { StudioWorkerEnv } from './studioWorkerRuntime';
 
 const CURATED_PINTEREST_INDEX: PhotoItem[] = [
@@ -381,7 +386,7 @@ export async function handleWorkerPhotoRoutes(
     await seedPhotoDefaultsIfEmpty(publicShard.primary, env);
   }
 
-  // CSRF check for all mutating photo endpoints
+  // CSRF & Production Access-Level + Turnstile Guard for all mutating photo endpoints
   if (request.method !== 'GET') {
     const csrf = verifyMutationCsrfGuard({
       method: request.method,
@@ -393,10 +398,61 @@ export async function handleWorkerPhotoRoutes(
     if (!csrf.allowed) {
       return Response.json({ ok: false, error: csrf.reason || 'CSRF check failed' }, { status: 403 });
     }
+
+    const caller = await resolvePhotoCaller(request, env);
+    const isPhotoUpload = path === '/api/v1/photos' && request.method === 'POST';
+    const guard = await enforceProductionApiGuard({
+      featureId: isPhotoUpload ? 'photo_upload' : 'photo_boards_write',
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated: Boolean(caller.sub),
+      userSub: caller.sub,
+      turnstileToken: extractTurnstileTokenFromRequest(request.headers, null),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+    if (!guard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: guard.error,
+          loginRequired: Boolean(guard.loginRequired),
+          turnstileRequired: Boolean(guard.turnstileRequired),
+          turnstileAction: guard.turnstileAction,
+        },
+        { status: guard.status, headers: privateHeaders }
+      );
+    }
   }
 
-  // ── 1. Multi-source Search (`GET /api/v1/photos/search`)
+  // ── 1. Multi-source Search (`GET /api/v1/photos/search`) — Public with IP Anti-Spam & Smart Detection
   if (path === '/api/v1/photos/search' && request.method === 'GET') {
+    const caller = await resolvePhotoCaller(request, env);
+    const searchGuard = await enforceProductionApiGuard({
+      featureId: 'photo_search',
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated: Boolean(caller.sub),
+      userSub: caller.sub,
+      turnstileToken:
+        extractTurnstileTokenFromRequest(request.headers, null) ||
+        url.searchParams.get('turnstileToken'),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+    if (!searchGuard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: searchGuard.error,
+          turnstileRequired: Boolean(searchGuard.turnstileRequired),
+          turnstileAction: searchGuard.turnstileAction,
+        },
+        { status: searchGuard.status, headers: privateHeaders }
+      );
+    }
     const q = (url.searchParams.get('q') || '').trim().slice(0, 120);
     const rawSource = (url.searchParams.get('source') || 'all').toLowerCase();
     const source: PhotoSearchSource =

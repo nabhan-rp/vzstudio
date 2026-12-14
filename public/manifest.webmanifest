@@ -1,8 +1,8 @@
 {
   "id": "/",
-  "name": "VZ Convert — Konverter File Multi-Ekstensi & OCR",
-  "short_name": "VZ Convert",
-  "description": "Konversi 286 ekstensi lintas 12 kategori dengan Mode Offline eksklusif PWA, PDF Studio, OCR 6 bahasa, dan 4-Tier Cloud Containers di convert.vz.gay.",
+  "name": "VZ Media Studio — Editor Multimedia, Desain, Mixer & VZ Photo",
+  "short_name": "VZ Studio",
+  "description": "Ruang kerja kreatif multi-track video, desain grafis, audio mixer & WebDJ lokal offline, suara & CC, serta galeri VZ Photo di studio.vz.gay & photo.vz.gay.",
   "theme_color": "#2563EB",
   "background_color": "#0B0D11",
   "display": "standalone",
@@ -17,8 +17,9 @@
   "lang": "id",
   "categories": [
     "productivity",
-    "utilities",
-    "developer tools"
+    "photo",
+    "entertainment",
+    "utilities"
   ],
   "icons": [
     {
@@ -48,10 +49,10 @@
   ],
   "shortcuts": [
     {
-      "name": "Konverter File (286 Format)",
-      "short_name": "Konverter",
-      "description": "Buka ruang kerja konversi file utama & Mode Offline PWA",
-      "url": "/",
+      "name": "Audio Mixer & WebDJ (Offline)",
+      "short_name": "Mixer DJ",
+      "description": "Buka meja remix dual-deck & sampler langsung di perangkat tanpa unggah server",
+      "url": "/mixer",
       "icons": [
         {
           "src": "/pwa-192x192.png",
@@ -61,10 +62,10 @@
       ]
     },
     {
-      "name": "PDF Studio & OCR",
-      "short_name": "PDF Studio",
-      "description": "Gabung, pisah, putar, dan beri watermark PDF secara offline",
-      "url": "/pdf-studio",
+      "name": "Studio Desain & Foto",
+      "short_name": "Desain",
+      "description": "Buka kanvas desain berlapis & ekspor gambar lokal secara offline",
+      "url": "/design",
       "icons": [
         {
           "src": "/pwa-192x192.png",
@@ -74,10 +75,23 @@
       ]
     },
     {
-      "name": "Inspektor Paket .vz*",
-      "short_name": "Paket .vz*",
-      "description": "Inspeksi dan ekstrak paket VZ Open Package v2.0.0 secara offline",
-      "url": "/vz-package",
+      "name": "Studio Multimedia Video",
+      "short_name": "Multimedia",
+      "description": "Sunting timeline video multi-track & subtitle di perangkat",
+      "url": "/multimedia",
+      "icons": [
+        {
+          "src": "/pwa-192x192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Studio Suara & CC",
+      "short_name": "Suara & CC",
+      "description": "Transkripsi audio, terjemahan subtitle, dan text-to-voice multi-bahasa",
+      "url": "/voice",
       "icons": [
         {
           "src": "/pwa-192x192.png",

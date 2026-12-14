@@ -33,6 +33,13 @@ import {
   type CollabServerAuthOptions,
 } from './studioCollabServer';
 import { mountStudioVoiceExpressRoutes } from './studioVoiceExpressRoutes';
+import { isProductionAccessEnforced, type StudioFeatureId } from './accessPolicy';
+import {
+  enforceProductionApiGuard,
+  extractClientIpFromHeaders,
+  extractTurnstileTokenFromRequest,
+  resolveTurnstileSiteKey,
+} from './turnstileServerGuard';
 
 interface TempMediaEntry {
   token: string;
@@ -378,6 +385,81 @@ export function mountStudioBackendAndWebSockets(
     }
   }, 60_000);
   cleanupTimer.unref?.();
+
+  // ── 0. Access-Level Policy Probe & Production Guard Parity (100% open on localhost/preview) ──
+  app.get('/api/v1/access/policy', (req: Request, res: Response) => {
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
+    res.setHeader('Cache-Control', 'private, no-store');
+    res.json({
+      ok: true,
+      enforced: isProductionAccessEnforced(reqHost),
+      turnstileSiteKey: resolveTurnstileSiteKey({
+        TURNSTILE_SITE_KEY: process.env.TURNSTILE_SITE_KEY || process.env.VITE_TURNSTILE_SITE_KEY,
+      }),
+      isAuthenticated: false,
+      quotaRemaining: null,
+      quotaLimit: null,
+    });
+  });
+
+  app.use('/api/v1', async (req: Request, res: Response, next) => {
+    const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost');
+    // Fast-path open bypass in local / sandbox / preview environments
+    if (!isProductionAccessEnforced(reqHost)) {
+      next();
+      return;
+    }
+    const path = req.path.replace(/\/+$/, '');
+    let featureId: StudioFeatureId | null = null;
+    if (req.method === 'POST' && path === '/voice/tts') featureId = 'voice_tts';
+    else if (req.method === 'POST' && path === '/voice/transcribe') featureId = 'voice_stt';
+    else if (req.method === 'POST' && path === '/voice/subtitles/translate') featureId = 'voice_translate';
+    else if (req.method === 'POST' && path === '/voice/subtitles/burn') featureId = 'voice_burn';
+    else if (req.method === 'PUT' && /^\/studio\/projects\/[^/]+\/[^/]+\/autosave$/.test(path)) featureId = 'cloud_autosave';
+    else if (req.method === 'POST' && path === '/video/handoff') featureId = 'video_handoff';
+    else if (req.method === 'POST' && path === '/media/temp-upload') featureId = 'media_temp_upload';
+    else if (req.method === 'POST' && path === '/photos') featureId = 'photo_upload';
+    else if (req.method !== 'GET' && path.startsWith('/photos')) featureId = 'photo_boards_write';
+    else if (req.method === 'GET' && path === '/photos/search') featureId = 'photo_search';
+    else if (req.method !== 'GET' && path.startsWith('/collab')) featureId = 'collab_realtime';
+
+    if (!featureId) {
+      next();
+      return;
+    }
+
+    const authHeader = String(req.headers.authorization || '').trim();
+    const guard = await enforceProductionApiGuard({
+      featureId,
+      requestHostname: reqHost,
+      clientIp: extractClientIpFromHeaders(req.headers as Record<string, string | string[] | undefined>),
+      isAuthenticated: authHeader.startsWith('Bearer ') && authHeader.length > 16,
+      userSub: null,
+      turnstileToken: extractTurnstileTokenFromRequest(
+        req.headers as Record<string, string | string[] | undefined>,
+        (req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : null)
+      ),
+      internalSecretHeader: String(req.headers['x-vz-internal-secret'] || ''),
+      serviceCallerHeader: String(req.headers['x-vz-service-caller'] || ''),
+      env: {
+        TURNSTILE_SITE_KEY: process.env.TURNSTILE_SITE_KEY,
+        TURNSTILE_SECRET_KEY: process.env.TURNSTILE_SECRET_KEY || process.env.TURNSTILE_SECRET,
+        TURNSTILE_EXPECTED_HOSTNAMES: process.env.TURNSTILE_EXPECTED_HOSTNAMES,
+        INTERNAL_RPC_SECRET: process.env.INTERNAL_RPC_SECRET,
+      },
+    });
+    if (!guard.allowed) {
+      res.status(guard.status).json({
+        ok: false,
+        error: guard.error,
+        loginRequired: Boolean(guard.loginRequired),
+        turnstileRequired: Boolean(guard.turnstileRequired),
+        turnstileAction: guard.turnstileAction,
+      });
+      return;
+    }
+    next();
+  });
 
   // ── 1. Real-Time Collaborative WebSocket Server + User Role & Role Link APIs ──
   mountCollabServerAndWebSockets(app, httpServer, collabAuthOptions);

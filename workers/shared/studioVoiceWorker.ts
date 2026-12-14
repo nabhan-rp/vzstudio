@@ -30,14 +30,28 @@ import {
   type SttProviderId,
   type TtsProviderId,
 } from '../../src/utils/voiceLanguageMatrix';
-import { verifyMutationCsrfGuard } from '../../src/utils/vzAuthVerify';
+import {
+  DEFAULT_VZ_ACCOUNTS_ISSUER,
+  resolveEffectiveAuthHeader,
+  resolveSurfaceCookieName,
+  verifyMutationCsrfGuard,
+  verifyVzAccountsBearerToken,
+  type VzServiceBindingFetcher,
+} from '../../src/utils/vzAuthVerify';
+import {
+  enforceProductionApiGuard,
+  extractClientIpFromHeaders,
+  extractTurnstileTokenFromRequest,
+  type ProductionGuardEnvLike,
+} from '../../src/utils/turnstileServerGuard';
+import type { StudioFeatureId } from '../../src/utils/accessPolicy';
 import type { R2BucketLike } from './d1ShardRouter';
 
 export interface WorkersAiBindingLike {
   run(model: string, inputs: Record<string, unknown>): Promise<unknown>;
 }
 
-export interface StudioVoiceWorkerEnv {
+export interface StudioVoiceWorkerEnv extends ProductionGuardEnvLike {
   AI?: WorkersAiBindingLike;
   MEDIA_TEMP_R2?: R2BucketLike;
   AZURE_SPEECH_KEY?: string;
@@ -45,6 +59,12 @@ export interface StudioVoiceWorkerEnv {
   GEMINI_API_KEY?: string;
   MEDIA_WORKER_URL?: string;
   MEDIA_WORKER_SECRET?: string;
+  SESSION_SECRET?: string;
+  VZACCOUNTS?: VzServiceBindingFetcher;
+  VZ_ACCOUNTS_ISSUER?: string;
+  VZ_OIDC_CLIENT_ID?: string;
+  AUTH_COOKIE_NAME?: string;
+  ADMIN_EMAILS?: string;
 }
 
 const workerVoiceHealth = new VoiceProviderHealthTracker(120_000);
@@ -611,6 +631,83 @@ export async function handleWorkerVoiceRoutes(
     }
   }
 
+  const featureForPath = (p: string): StudioFeatureId | null => {
+    if (p === '/api/v1/voice/tts') return 'voice_tts';
+    if (p === '/api/v1/voice/transcribe') return 'voice_stt';
+    if (p === '/api/v1/voice/subtitles/translate') return 'voice_translate';
+    if (p === '/api/v1/voice/subtitles/burn') return 'voice_burn';
+    return null;
+  };
+
+  const guardVoiceFeature = async (
+    featureId: StudioFeatureId,
+    parsedBody?: Record<string, unknown> | null
+  ): Promise<Response | null> => {
+    const secret = (env.SESSION_SECRET || env.INTERNAL_RPC_SECRET || '').trim();
+    let isAuthenticated = false;
+    let isAdmin = false;
+    let userSub: string | null = null;
+
+    if (secret.length >= 16) {
+      const cookieName = resolveSurfaceCookieName('studio', env.AUTH_COOKIE_NAME);
+      const eff = await resolveEffectiveAuthHeader(
+        request.headers.get('Authorization'),
+        request.headers.get('Cookie'),
+        secret,
+        cookieName
+      );
+      if (eff.authHeader) {
+        const verified = await verifyVzAccountsBearerToken(eff.authHeader, {
+          accountsIssuer: (env.VZ_ACCOUNTS_ISSUER || DEFAULT_VZ_ACCOUNTS_ISSUER).trim().replace(/\/+$/, ''),
+          expectedAudience: (env.VZ_OIDC_CLIENT_ID || 'vzstudio').trim(),
+          vzAccountsBinding: env.VZACCOUNTS,
+          internalRpcSecret: env.INTERNAL_RPC_SECRET,
+          adminEmails: env.ADMIN_EMAILS,
+          allowLocalDevFallback: false,
+        });
+        isAuthenticated = verified.isAuthenticated;
+        isAdmin = Boolean(verified.isAdmin);
+        userSub = verified.sub || null;
+      }
+    }
+
+    const guard = await enforceProductionApiGuard({
+      featureId,
+      requestHostname: url.hostname,
+      clientIp: extractClientIpFromHeaders(request.headers),
+      isAuthenticated,
+      isAdmin,
+      userSub,
+      turnstileToken: extractTurnstileTokenFromRequest(request.headers, parsedBody),
+      internalSecretHeader: request.headers.get('X-VZ-Internal-Secret'),
+      serviceCallerHeader: request.headers.get('X-VZ-Service-Caller'),
+      env,
+    });
+
+    if (!guard.allowed) {
+      return Response.json(
+        {
+          ok: false,
+          error: guard.error,
+          loginRequired: Boolean(guard.loginRequired),
+          turnstileRequired: Boolean(guard.turnstileRequired),
+          turnstileAction: guard.turnstileAction,
+          escalatedByBurst: Boolean(guard.escalatedByBurst),
+        },
+        { status: guard.status, headers: noStoreHeaders }
+      );
+    }
+    return null;
+  };
+
+  const matchedFeature = featureForPath(path);
+  let preParsedBody: Record<string, unknown> | null = null;
+  if (matchedFeature && request.method === 'POST') {
+    preParsedBody = (await request.json().catch(() => null)) as Record<string, unknown> | null;
+    const blocked = await guardVoiceFeature(matchedFeature, preParsedBody);
+    if (blocked) return blocked;
+  }
+
   const containerUrl = getSafeContainerUrl(env);
   const sttAvail = {
     workersAi: Boolean(env.AI),
@@ -626,7 +723,7 @@ export async function handleWorkerVoiceRoutes(
 
   // 1. POST /api/v1/voice/tts
   if (path === '/api/v1/voice/tts' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as {
+    const body = preParsedBody as {
       text?: string;
       langCode?: string;
       voiceId?: string;
@@ -755,7 +852,7 @@ export async function handleWorkerVoiceRoutes(
 
   // 2. POST /api/v1/voice/transcribe
   if (path === '/api/v1/voice/transcribe' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as {
+    const body = preParsedBody as {
       audioBase64?: string;
       mimeType?: string;
       langCode?: string;
@@ -816,7 +913,7 @@ export async function handleWorkerVoiceRoutes(
 
   // 3. POST /api/v1/voice/subtitles/translate
   if (path === '/api/v1/voice/subtitles/translate' && request.method === 'POST') {
-    const body = (await request.json().catch(() => null)) as {
+    const body = preParsedBody as {
       cues?: SubtitleCue[];
       targetLang?: string;
       dubbingDurationFit?: boolean;
@@ -848,7 +945,7 @@ export async function handleWorkerVoiceRoutes(
       );
     }
 
-    const body = (await request.json().catch(() => null)) as {
+    const body = preParsedBody as {
       videoBase64?: string;
       sourceFormat?: string;
       cues?: SubtitleCue[];

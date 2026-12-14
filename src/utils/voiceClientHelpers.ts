@@ -142,6 +142,7 @@ export interface ClientTtsRequest {
   speaker1Name?: string;
   speaker2Name?: string;
   speakBrowserPreview?: boolean;
+  turnstileToken?: string | null;
 }
 
 export interface ClientTtsResult {
@@ -156,12 +157,17 @@ export interface ClientTtsResult {
  * seamlessly falling back to browser SpeechSynthesis + WAV preview when running without cloud keys.
  */
 export async function requestStudioTts(req: ClientTtsRequest): Promise<ClientTtsResult> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+  };
+  if (req.turnstileToken) {
+    headers['X-Turnstile-Token'] = req.turnstileToken;
+  }
+
   const res = await fetch('/api/v1/voice/tts', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'X-Requested-With': 'XMLHttpRequest',
-    },
+    headers,
     body: JSON.stringify({
       text: req.text,
       langCode: req.langCode,
@@ -171,6 +177,7 @@ export async function requestStudioTts(req: ClientTtsRequest): Promise<ClientTts
       dualSpeaker: Boolean(req.dualSpeaker),
       speaker1Name: req.speaker1Name,
       speaker2Name: req.speaker2Name,
+      turnstileToken: req.turnstileToken || undefined,
     }),
   });
 

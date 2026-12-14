@@ -72,6 +72,12 @@ import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
 import { MultimediaVoiceModal } from './MultimediaVoiceModal';
 import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
+import { TurnstileManagedWidget } from '../access/TurnstileManagedWidget';
+import {
+  resolveClientTurnstileMode,
+  shouldShowProductionLoginLock,
+  type StudioFeatureId,
+} from '../../utils/accessPolicy';
 import type { CollabCommentAnchor, CollabTransportSync } from '../../utils/collabAccessPolicy';
 
 interface MultimediaStudioViewProps {
@@ -81,6 +87,8 @@ interface MultimediaStudioViewProps {
   byosProfiles: ConnectedByosProfile[];
   onOpenByos: () => void;
   onOpenAuth?: () => void;
+  isAuthenticated?: boolean;
+  onRequireFeatureLogin?: (featureId: StudioFeatureId) => void;
 }
 
 interface TimelineDragSession {
@@ -103,8 +111,44 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   byosProfiles,
   onOpenByos,
   onOpenAuth,
+  isAuthenticated = false,
+  onRequireFeatureLogin,
 }) => {
   const isId = lang === 'id';
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isCloudLocked = shouldShowProductionLoginLock({
+    featureId: 'cloud_autosave',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isCollabLocked = shouldShowProductionLoginLock({
+    featureId: 'collab_realtime',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isByosLocked = shouldShowProductionLoginLock({
+    featureId: 'byos_sync',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isVoiceLocked = shouldShowProductionLoginLock({
+    featureId: 'voice_stt',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isHandoffLocked = shouldShowProductionLoginLock({
+    featureId: 'video_handoff',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const handoffTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'video_handoff',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const [handoffTurnstileToken, setHandoffTurnstileToken] = useState<string | null>(null);
+  const [handoffTurnstileReset, setHandoffTurnstileReset] = useState(0);
+
   const [project, setProject] = useState<MultimediaProjectState>(() =>
     createStarterMultimediaProject(projectSlug, [
       STUDIO_MEDIA_ASSETS.bromoDawn,
@@ -285,6 +329,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
     title: project.title,
     state: project as unknown as Record<string, unknown>,
     canEdit: collab.canEdit,
+    cloudSyncEnabled: !isCloudLocked,
     actorName: displayName || 'Kreator VZ',
     onHydrateState: handleHydrateFromCloud,
   });
@@ -1065,11 +1110,30 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
   };
 
   const handlePrepareVzVideoHandoff = async () => {
+    if (isHandoffLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('video_handoff');
+      return;
+    }
+    if (handoffTurnstileMode === 'managed_explicit' && !handoffTurnstileToken) {
+      setStatusNotice(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum menyiapkan handoff VZ Video.'
+          : 'Please complete the quick security check before preparing VZ Video handoff.'
+      );
+      return;
+    }
     setHandoffBusy(true);
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (handoffTurnstileToken) {
+        headers['X-Turnstile-Token'] = handoffTurnstileToken;
+      }
       const res = await fetch('/api/v1/video/handoff', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           title: project.title,
           description: isId
@@ -1080,6 +1144,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
           aspectRatio: project.aspectRatio,
           durationSec: totalDuration,
           tags: ['vzstudio', 'video'],
+          ...(handoffTurnstileToken ? { turnstileToken: handoffTurnstileToken } : {}),
         }),
       });
       const json = (await res.json()) as VzVideoHandoffResponse;
@@ -1088,6 +1153,8 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
       }
     } finally {
       setHandoffBusy(false);
+      setHandoffTurnstileToken(null);
+      setHandoffTurnstileReset((n) => n + 1);
     }
   };
 
@@ -1211,17 +1278,30 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
             collab={collab}
             kind="multimedia"
             lang={lang}
-            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenShareModal={() => {
+              if (isCollabLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('collab_realtime');
+                return;
+              }
+              setShareModalOpen(true);
+            }}
             onOpenCommentsDrawer={() => setCommentsDrawerOpen(true)}
           />
 
           <button
             type="button"
-            onClick={onOpenByos}
+            onClick={() => {
+              if (isByosLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('byos_sync');
+                return;
+              }
+              onOpenByos();
+            }}
             className="h-8 px-2.5 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Cloud className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>Cloud ({byosProfiles.length})</span>
+            {isByosLocked && <Lock className="w-3 h-3 opacity-70" />}
           </button>
 
           <button
@@ -1324,11 +1404,18 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                 <button
                   type="button"
                   data-testid="multimedia-open-voice-modal"
-                  onClick={() => setVoiceModalOpen(true)}
+                  onClick={() => {
+                    if (isVoiceLocked && onRequireFeatureLogin) {
+                      onRequireFeatureLogin('voice_stt');
+                      return;
+                    }
+                    setVoiceModalOpen(true);
+                  }}
                   className="h-8 px-2.5 rounded-lg border border-blue-500/50 bg-blue-500/15 hover:bg-blue-500/25 text-blue-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
                   <Captions className="w-3.5 h-3.5 text-sky-400" />
                   <span>{isId ? 'Auto-CC & Suara' : 'Auto-CC & Voice'}</span>
+                  {isVoiceLocked && <Lock className="w-3 h-3 opacity-80" />}
                 </button>
                 <button
                   type="button"
@@ -2130,6 +2217,15 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                 </p>
               </div>
 
+              <TurnstileManagedWidget
+                action="video-handoff"
+                mode={handoffTurnstileMode}
+                resetTrigger={handoffTurnstileReset}
+                onTokenChange={setHandoffTurnstileToken}
+                lang={lang}
+                compact
+              />
+
               <div className="flex gap-2">
                 <select
                   aria-label={isId ? 'Pilih penyimpanan tujuan video' : 'Select video storage backend'}
@@ -2148,7 +2244,7 @@ export const MultimediaStudioView: React.FC<MultimediaStudioViewProps> = ({
                   onClick={handlePrepareVzVideoHandoff}
                   className="h-9 px-3.5 rounded-lg border border-[#2563EB] text-[#2563EB] dark:text-blue-400 text-xs font-semibold hover:bg-blue-50 dark:hover:bg-blue-500/10 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                 >
-                  <Send className="w-3.5 h-3.5" />
+                  {isHandoffLocked ? <Lock className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
                   <span>{handoffBusy ? '...' : isId ? 'Siapkan Handoff' : 'Prepare Handoff'}</span>
                 </button>
               </div>

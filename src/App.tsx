@@ -13,8 +13,11 @@ import { MultimediaStudioView } from './components/studio/MultimediaStudioView';
 import { StudioHubView } from './components/studio/StudioHubView';
 import { StudioTopBar } from './components/studio/StudioTopBar';
 import { VoiceStudioView } from './components/studio/VoiceStudioView';
+import { AccessLockModal } from './components/access/AccessLockModal';
+import { OfflinePwaNotice } from './components/pwa/PWAInstallButton';
 import type { AuthSessionUser, Language, ThemeMode } from './types/converter';
 import type { ConnectedByosProfile } from './types/studio';
+import type { StudioFeatureId } from './utils/accessPolicy';
 import { loadSavedByosProfiles, saveByosProfiles } from './utils/byosStorageEngine';
 import {
   resolveDocumentTitleForRoute,
@@ -75,6 +78,7 @@ export default function App() {
   });
   const [byosProfiles, setByosProfiles] = useState<ConnectedByosProfile[]>(() => loadSavedByosProfiles());
   const [byosModalOpen, setByosModalOpen] = useState(false);
+  const [lockedFeaturePrompt, setLockedFeaturePrompt] = useState<StudioFeatureId | null>(null);
 
   const hostname = typeof window !== 'undefined' ? window.location.hostname : 'studio.vz.gay';
   const presetHint = useMemo(() => readWorkerPresetHint(), []);
@@ -258,6 +262,14 @@ export default function App() {
           onToggleLang={() => setLang((l) => (l === 'id' ? 'en' : 'id'))}
           onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
           onOpenAuth={() => setAuthModalOpen(true)}
+          onRequireFeatureLogin={(fid) => setLockedFeaturePrompt(fid)}
+        />
+        <OfflinePwaNotice lang={lang} />
+        <AccessLockModal
+          featureId={lockedFeaturePrompt}
+          lang={lang}
+          onClose={() => setLockedFeaturePrompt(null)}
+          onProceedLogin={() => setAuthModalOpen(true)}
         />
         <AuthSsoModal
           open={authModalOpen}
@@ -317,7 +329,9 @@ export default function App() {
           <StudioHubView
             lang={lang}
             byosProfiles={byosProfiles}
+            isAuthenticated={authUser.isAuthenticated}
             onNavigate={navigate}
+            onRequireFeatureLogin={(fid) => setLockedFeaturePrompt(fid)}
           />
         )}
 
@@ -326,10 +340,12 @@ export default function App() {
             projectSlug={route.slug || 'kampanye-nusantara'}
             lang={lang}
             displayName={displayName}
+            isAuthenticated={authUser.isAuthenticated}
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
             onNavigate={navigate}
             onOpenAuth={() => setAuthModalOpen(true)}
+            onRequireFeatureLogin={(fid) => setLockedFeaturePrompt(fid)}
           />
         )}
 
@@ -338,9 +354,11 @@ export default function App() {
             projectSlug={route.slug || 'sorotan-editorial'}
             lang={lang}
             displayName={displayName}
+            isAuthenticated={authUser.isAuthenticated}
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
             onOpenAuth={() => setAuthModalOpen(true)}
+            onRequireFeatureLogin={(fid) => setLockedFeaturePrompt(fid)}
           />
         )}
 
@@ -349,9 +367,11 @@ export default function App() {
             projectSlug={route.slug || 'sesi-malam'}
             lang={lang}
             displayName={displayName}
+            isAuthenticated={authUser.isAuthenticated}
             byosProfiles={byosProfiles}
             onOpenByos={() => setByosModalOpen(true)}
             onOpenAuth={() => setAuthModalOpen(true)}
+            onRequireFeatureLogin={(fid) => setLockedFeaturePrompt(fid)}
           />
         )}
 
@@ -359,7 +379,9 @@ export default function App() {
           <VoiceStudioView
             projectSlug={route.slug || 'narasi-studio'}
             lang={lang}
+            isAuthenticated={authUser.isAuthenticated}
             onNavigate={navigate}
+            onRequireFeatureLogin={(fid) => setLockedFeaturePrompt(fid)}
           />
         )}
 
@@ -396,6 +418,15 @@ export default function App() {
           variant="modal"
         />
       )}
+
+      <OfflinePwaNotice lang={lang} />
+
+      <AccessLockModal
+        featureId={lockedFeaturePrompt}
+        lang={lang}
+        onClose={() => setLockedFeaturePrompt(null)}
+        onProceedLogin={() => setAuthModalOpen(true)}
+      />
 
       <AuthSsoModal
         open={authModalOpen}

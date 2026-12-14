@@ -36,6 +36,14 @@ service = "vzaccounts"
 binding = "VZDASHBOARD"
 service = "vzdashboard"
 
+[[services]]
+binding = "VZSTUDIO"
+service = "vzstudio"
+
+[[services]]
+binding = "VZPHOTOS"
+service = "vzphotos"
+
 [triggers]
 crons = ["*/15 * * * *"]
 
@@ -44,6 +52,8 @@ APP_URL = "https://media.vz.gay"
 VZ_ACCOUNTS_ISSUER = "https://accounts.vz.gay"
 VZ_OIDC_CLIENT_ID = "vzstudio"
 VZ_MYACCOUNT_URL = "https://myaccount.vz.gay"
+TURNSTILE_SITE_KEY = "0x4AAAAAAGWaOorjmzmCqhEP"
+TURNSTILE_EXPECTED_HOSTNAMES = "studio.vz.gay,studios.vz.gay,photo.vz.gay,photos.vz.gay,media.vz.gay,vz.gay"
 TEMP_RETENTION_SECONDS = "10800"
 R2_CDN_URL = "https://studio.vz.cdn.jajanserver.biz.id"
 VIDEO_SERVICE_ORIGIN = "https://video.vz.gay"

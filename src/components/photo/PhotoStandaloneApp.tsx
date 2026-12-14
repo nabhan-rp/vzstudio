@@ -46,6 +46,13 @@ import {
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
 import { PhotoVersionHistoryModal } from './PhotoVersionHistoryModal';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
+import { TurnstileManagedWidget } from '../access/TurnstileManagedWidget';
+import {
+  resolveClientTurnstileMode,
+  shouldShowProductionLoginLock,
+  type StudioFeatureId,
+} from '../../utils/accessPolicy';
 
 interface PhotoStandaloneAppProps {
   route: ResolvedStudioRoute;
@@ -57,6 +64,7 @@ interface PhotoStandaloneAppProps {
   onToggleLang: () => void;
   onToggleTheme: () => void;
   onOpenAuth: () => void;
+  onRequireFeatureLogin?: (featureId: StudioFeatureId) => void;
 }
 
 export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
@@ -69,9 +77,28 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
   onToggleLang,
   onToggleTheme,
   onOpenAuth,
+  onRequireFeatureLogin,
 }) => {
   const isId = lang === 'id';
   const t = STUDIO_UI_COPY[lang];
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isPhotoUploadLocked = shouldShowProductionLoginLock({
+    featureId: 'photo_upload',
+    hostname: currentHostname,
+    isAuthenticated: authUser.isAuthenticated,
+  });
+  const isBoardWriteLocked = shouldShowProductionLoginLock({
+    featureId: 'photo_boards_write',
+    hostname: currentHostname,
+    isAuthenticated: authUser.isAuthenticated,
+  });
+  const photoUploadTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'photo_upload',
+    hostname: currentHostname,
+    isAuthenticated: authUser.isAuthenticated,
+  });
+  const [uploadTurnstileToken, setUploadTurnstileToken] = useState<string | null>(null);
+  const [uploadTurnstileReset, setUploadTurnstileReset] = useState(0);
 
   const [photos, setPhotos] = useState<PhotoItem[]>(INITIAL_VZ_PHOTOS);
   const [boards, setBoards] = useState<PhotoBoard[]>(INITIAL_PHOTO_BOARDS);
@@ -209,6 +236,10 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
   };
 
   const handleSavePinToBoard = async (photo: PhotoItem, boardId: string) => {
+    if (isBoardWriteLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('photo_boards_write');
+      return;
+    }
     setPinSavedNotice(null);
     try {
       const res = await fetch(`/api/v1/photos/boards/${encodeURIComponent(boardId)}/pins`, {
@@ -354,6 +385,10 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
 
   const handleCreateBoard = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isBoardWriteLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('photo_boards_write');
+      return;
+    }
     setBoardError(null);
     const trimmed = newBoardTitle.trim();
     if (!trimmed) {
@@ -402,8 +437,20 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
 
   const handleUploadHostedPhoto = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isPhotoUploadLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('photo_upload');
+      return;
+    }
     if (!uploadPreviewUrl) {
       setUploadError(isId ? 'Pilih gambar terlebih dahulu.' : 'Please choose an image first.');
+      return;
+    }
+    if (photoUploadTurnstileMode === 'managed_explicit' && !uploadTurnstileToken) {
+      setUploadError(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum mengunggah gambar.'
+          : 'Please complete the quick security check before uploading an image.'
+      );
       return;
     }
     setUploadBusy(true);
@@ -427,9 +474,17 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
         uploadFormat === 'PNG' ? 'image/png' : uploadFormat === 'JPG' ? 'image/jpeg' : 'image/webp';
       const optimizedDataUrl = canvas.toDataURL(mime, uploadQuality / 100);
 
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (uploadTurnstileToken) {
+        headers['X-Turnstile-Token'] = uploadTurnstileToken;
+      }
+
       const res = await fetch('/api/v1/photos', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           title: uploadTitle.trim() || (isId ? 'Foto Publik Baru' : 'New Public Photo'),
           category: uploadCategory,
@@ -438,6 +493,7 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
           height: canvas.height,
           dataUrl: optimizedDataUrl,
           authorName: authUser.name || (isId ? 'Kontributor VZ Photo' : 'VZ Photo Contributor'),
+          ...(uploadTurnstileToken ? { turnstileToken: uploadTurnstileToken } : {}),
         }),
       });
       const json = (await res.json()) as {
@@ -462,6 +518,8 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
       setUploadError(err instanceof Error ? err.message : 'Gagal mengunggah gambar.');
     } finally {
       setUploadBusy(false);
+      setUploadTurnstileToken(null);
+      setUploadTurnstileReset((n) => n + 1);
     }
   };
 
@@ -794,13 +852,17 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
                     e.preventDefault();
                     onNavigate(lnk.path);
                   }}
-                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 ${
+                  className={`py-1 transition-colors whitespace-nowrap shrink-0 border-b-2 inline-flex items-center gap-1.5 ${
                     isActive
                       ? 'border-[#E11D48] text-[#E11D48] dark:text-rose-400'
                       : 'border-transparent text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
                   }`}
                 >
-                  {lnk.label}
+                  <span>{lnk.label}</span>
+                  {((lnk.id === 'photo-upload' && isPhotoUploadLocked) ||
+                    (lnk.id === 'photo-boards' && isBoardWriteLocked)) && (
+                    <Lock className="w-3 h-3 opacity-65 shrink-0" />
+                  )}
                 </a>
               );
             })}
@@ -825,6 +887,8 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
 
           {/* Compact Utility Controls */}
           <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton lang={lang} appName="VZ Photo" compact />
+
             <button
               type="button"
               onClick={onToggleLang}
@@ -1320,12 +1384,21 @@ export const PhotoStandaloneApp: React.FC<PhotoStandaloneAppProps> = ({
                   </p>
                 )}
 
+                <TurnstileManagedWidget
+                  action="photo-upload"
+                  mode={photoUploadTurnstileMode}
+                  resetTrigger={uploadTurnstileReset}
+                  onTokenChange={setUploadTurnstileToken}
+                  lang={lang}
+                  compact
+                />
+
                 <button
                   type="submit"
                   disabled={uploadBusy}
                   className="w-full h-11 rounded-xl bg-[#E11D48] hover:bg-[#BE123C] disabled:opacity-60 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                 >
-                  <Plus className="w-4 h-4" />
+                  {isPhotoUploadLocked ? <Lock className="w-4 h-4" /> : <Plus className="w-4 h-4" />}
                   <span>
                     {uploadBusy
                       ? isId

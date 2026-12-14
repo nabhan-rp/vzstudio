@@ -104,8 +104,17 @@ export function resolveStudioRoute(params: {
     };
   }
 
-  // 3. VZ Studio Multi-Worker Family (studio.vz.gay/*)
-  if (first === 'multimedia' || first === 'video-editor' || params.presetHint === 'multimedia') {
+  // 3. VZ Studio Multi-Worker Family (studio.vz.gay/* & studios.vz.gay/* subpaths)
+  const isMultimediaWorkerDev = host.startsWith('vzstudio-multimedia.');
+  const isDesignWorkerDev = host.startsWith('vzstudio-design.');
+  const isMixerWorkerDev = host.startsWith('vzstudio-mixer.');
+
+  if (
+    isMultimediaWorkerDev ||
+    first === 'multimedia' ||
+    first === 'video-editor' ||
+    params.presetHint === 'multimedia'
+  ) {
     return {
       preset: 'studio-multimedia',
       worker: 'vzstudio-multimedia',
@@ -117,7 +126,12 @@ export function resolveStudioRoute(params: {
     };
   }
 
-  if (first === 'design' || first === 'canvas' || params.presetHint === 'design') {
+  if (
+    isDesignWorkerDev ||
+    first === 'design' ||
+    first === 'canvas' ||
+    params.presetHint === 'design'
+  ) {
     return {
       preset: 'studio-design',
       worker: 'vzstudio-design',
@@ -129,7 +143,12 @@ export function resolveStudioRoute(params: {
     };
   }
 
-  if (first === 'mixer' || first === 'dj' || params.presetHint === 'mixer') {
+  if (
+    isMixerWorkerDev ||
+    first === 'mixer' ||
+    first === 'dj' ||
+    params.presetHint === 'mixer'
+  ) {
     return {
       preset: 'studio-mixer',
       worker: 'vzstudio-mixer',

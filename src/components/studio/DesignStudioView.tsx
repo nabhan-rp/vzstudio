@@ -51,6 +51,12 @@ import {
 import { CollabShareAccessModal } from '../collab/CollabShareAccessModal';
 import { CollabCommentsDrawer } from '../collab/CollabCommentsDrawer';
 import { StudioAutosaveStatusControl } from './StudioAutosaveStatusControl';
+import { TurnstileManagedWidget } from '../access/TurnstileManagedWidget';
+import {
+  resolveClientTurnstileMode,
+  shouldShowProductionLoginLock,
+  type StudioFeatureId,
+} from '../../utils/accessPolicy';
 import type { CollabCommentAnchor } from '../../utils/collabAccessPolicy';
 
 interface DesignStudioViewProps {
@@ -61,6 +67,8 @@ interface DesignStudioViewProps {
   onOpenByos: () => void;
   onNavigate: (path: string) => void;
   onOpenAuth?: () => void;
+  isAuthenticated?: boolean;
+  onRequireFeatureLogin?: (featureId: StudioFeatureId) => void;
 }
 
 export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
@@ -71,8 +79,38 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   onOpenByos,
   onNavigate,
   onOpenAuth,
+  isAuthenticated = false,
+  onRequireFeatureLogin,
 }) => {
   const isId = lang === 'id';
+  const currentHostname = typeof window !== 'undefined' ? window.location.hostname : '';
+  const isCloudLocked = shouldShowProductionLoginLock({
+    featureId: 'cloud_autosave',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isCollabLocked = shouldShowProductionLoginLock({
+    featureId: 'collab_realtime',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isByosLocked = shouldShowProductionLoginLock({
+    featureId: 'byos_sync',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const isPublishLocked = shouldShowProductionLoginLock({
+    featureId: 'photo_upload',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const publishTurnstileMode = resolveClientTurnstileMode({
+    featureId: 'photo_upload',
+    hostname: currentHostname,
+    isAuthenticated,
+  });
+  const [publishTurnstileToken, setPublishTurnstileToken] = useState<string | null>(null);
+  const [publishTurnstileReset, setPublishTurnstileReset] = useState(0);
   const [doc, setDoc] = useState<DesignDocumentState>(() =>
     createStarterDesignDocument(projectSlug, projectSlug === 'poster-arch' ? 'poster-arch' : undefined)
   );
@@ -155,6 +193,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
     title: doc.title,
     state: doc as unknown as Record<string, unknown>,
     canEdit: collab.canEdit,
+    cloudSyncEnabled: !isCloudLocked,
     actorName: displayName || 'Kreator VZ',
     onHydrateState: handleHydrateDesignCloud,
   });
@@ -641,14 +680,33 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
   };
 
   const handlePublishToVzPhoto = async () => {
+    if (isPublishLocked && onRequireFeatureLogin) {
+      onRequireFeatureLogin('photo_upload');
+      return;
+    }
+    if (publishTurnstileMode === 'managed_explicit' && !publishTurnstileToken) {
+      setStatusMessage(
+        isId
+          ? 'Selesaikan verifikasi keamanan singkat terlebih dahulu sebelum mempublikasikan ke VZ Photo.'
+          : 'Please complete the quick security check before publishing to VZ Photo.'
+      );
+      return;
+    }
     setPublishing(true);
     setStatusMessage(null);
     try {
       const offscreen = renderCleanExportCanvas();
       const dataUrl = offscreen.toDataURL('image/webp', 0.9);
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (publishTurnstileToken) {
+        headers['X-Turnstile-Token'] = publishTurnstileToken;
+      }
       const res = await fetch('/api/v1/photos', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           title: doc.title,
           description: isId
@@ -661,6 +719,7 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
           height: doc.height,
           format: 'WEBP',
           authorName: displayName || 'Kreator VZ',
+          ...(publishTurnstileToken ? { turnstileToken: publishTurnstileToken } : {}),
         }),
       });
       const json = (await res.json()) as { ok?: boolean; item?: { slug: string }; error?: string };
@@ -676,6 +735,8 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
       setStatusMessage(err instanceof Error ? err.message : 'Gagal mempublikasikan gambar.');
     } finally {
       setPublishing(false);
+      setPublishTurnstileToken(null);
+      setPublishTurnstileReset((n) => n + 1);
     }
   };
 
@@ -733,17 +794,30 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
             collab={collab}
             kind="design"
             lang={lang}
-            onOpenShareModal={() => setShareModalOpen(true)}
+            onOpenShareModal={() => {
+              if (isCollabLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('collab_realtime');
+                return;
+              }
+              setShareModalOpen(true);
+            }}
             onOpenCommentsDrawer={() => setCommentsDrawerOpen(true)}
           />
 
           <button
             type="button"
-            onClick={onOpenByos}
+            onClick={() => {
+              if (isByosLocked && onRequireFeatureLogin) {
+                onRequireFeatureLogin('byos_sync');
+                return;
+              }
+              onOpenByos();
+            }}
             className="h-8 px-3 rounded-lg border border-slate-200 dark:border-[#2A303E] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-[#1C212C] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
           >
             <Cloud className="w-3.5 h-3.5 text-[#2563EB]" />
             <span>{isId ? `Cloud (${byosProfiles.length})` : `Cloud (${byosProfiles.length})`}</span>
+            {isByosLocked && <Lock className="w-3 h-3 opacity-70" />}
           </button>
 
           <button
@@ -1331,13 +1405,22 @@ export const DesignStudioView: React.FC<DesignStudioViewProps> = ({
                     <span>{isId ? 'Unduh Paket Proyek (.vzstudio)' : 'Download Project (.vzstudio)'}</span>
                   </button>
 
+                  <TurnstileManagedWidget
+                    action="photo-upload"
+                    mode={publishTurnstileMode}
+                    resetTrigger={publishTurnstileReset}
+                    onTokenChange={setPublishTurnstileToken}
+                    lang={lang}
+                    compact
+                  />
+
                   <button
                     type="button"
                     disabled={publishing}
                     onClick={handlePublishToVzPhoto}
                     className="w-full h-10 rounded-lg bg-[#2563EB] hover:bg-[#1D4ED8] disabled:opacity-60 text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    {isPublishLocked ? <Lock className="w-3.5 h-3.5" /> : <Send className="w-3.5 h-3.5" />}
                     <span>
                       {publishing
                         ? isId
