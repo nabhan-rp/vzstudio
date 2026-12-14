@@ -838,15 +838,64 @@ function normalizeIssuerUrl(raw: string | undefined): string {
   return `https://${cleaned}`;
 }
 
+const SUPPORTED_JWT_ALGS = new Set(['ES256', 'ES384', 'RS256', 'RS384', 'RS512']);
+
+async function verifyJwtSignatureWithJwk(
+  alg: string,
+  jwk: JsonWebKey,
+  sigBuffer: ArrayBuffer,
+  signedBytes: BufferSource
+): Promise<boolean> {
+  if (alg === 'ES256' && jwk.kty === 'EC') {
+    if (jwk.crv && jwk.crv !== 'P-256') return false;
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      false,
+      ['verify']
+    );
+    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, cryptoKey, sigBuffer, signedBytes);
+  }
+  if (alg === 'ES384' && jwk.kty === 'EC') {
+    if (jwk.crv && jwk.crv !== 'P-384') return false;
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'ECDSA', namedCurve: 'P-384' },
+      false,
+      ['verify']
+    );
+    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-384' }, cryptoKey, sigBuffer, signedBytes);
+  }
+  if ((alg === 'RS256' || alg === 'RS384' || alg === 'RS512') && jwk.kty === 'RSA') {
+    const hash = alg === 'RS512' ? 'SHA-512' : alg === 'RS384' ? 'SHA-384' : 'SHA-256';
+    const cryptoKey = await crypto.subtle.importKey(
+      'jwk',
+      jwk,
+      { name: 'RSASSA-PKCS1-v1_5', hash },
+      false,
+      ['verify']
+    );
+    return crypto.subtle.verify('RSASSA-PKCS1-v1_5', cryptoKey, sigBuffer, signedBytes);
+  }
+  return false;
+}
+
 async function fetchJwksKeys(
   issuer: string,
   vzAccountsBinding?: VzServiceBindingFetcher,
-  fetchFn?: typeof fetch
-): Promise<{ keys: JsonWebKey[]; viaBinding: boolean }> {
+  fetchFn?: typeof fetch,
+  forceRefresh = false
+): Promise<{ keys: JsonWebKey[]; viaBinding: boolean; fromCache: boolean }> {
   const cacheKey = `${issuer}|${vzAccountsBinding ? 'binding' : 'https'}`;
-  const cached = jwksCache.get(cacheKey);
-  if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
-    return { keys: cached.keys, viaBinding: Boolean(vzAccountsBinding) };
+  if (!forceRefresh) {
+    const cached = jwksCache.get(cacheKey);
+    if (cached && Date.now() - cached.fetchedAt < 5 * 60 * 1000) {
+      return { keys: cached.keys, viaBinding: Boolean(vzAccountsBinding), fromCache: true };
+    }
+  } else {
+    jwksCache.delete(cacheKey);
   }
 
   const impl = fetchFn || fetch;
@@ -860,7 +909,7 @@ async function fetchJwksKeys(
         const keys = Array.isArray(data.keys) ? data.keys : [];
         if (keys.length > 0) {
           jwksCache.set(cacheKey, { fetchedAt: Date.now(), keys });
-          return { keys, viaBinding: true };
+          return { keys, viaBinding: true, fromCache: false };
         }
       }
     } catch {
@@ -876,7 +925,148 @@ async function fetchJwksKeys(
   const data = (await res.json()) as { keys?: JsonWebKey[] };
   const keys = Array.isArray(data.keys) ? data.keys : [];
   jwksCache.set(cacheKey, { fetchedAt: Date.now(), keys });
-  return { keys, viaBinding: false };
+  return { keys, viaBinding: false, fromCache: false };
+}
+
+interface VerifiedJwtResult {
+  valid: boolean;
+  payload?: Record<string, unknown>;
+  viaBinding?: boolean;
+  reason?: string;
+}
+
+async function verifyJwtWithJwksRotationRetry(
+  token: string,
+  params: {
+    issuer: string;
+    expectedAudience?: string;
+    vzAccountsBinding?: VzServiceBindingFetcher;
+    fetchFn?: typeof fetch;
+  }
+): Promise<VerifiedJwtResult> {
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return { valid: false, reason: 'not_jwt' };
+  }
+
+  const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(parts[0]);
+  const payload = decodeBase64UrlJson<{
+    iss?: string;
+    aud?: string | string[];
+    exp?: number;
+    nbf?: number;
+    sub?: string;
+    [key: string]: unknown;
+  }>(parts[1]);
+
+  if (!header?.alg || !SUPPORTED_JWT_ALGS.has(header.alg) || !payload) {
+    return { valid: false, reason: `unsupported_alg:${String(header?.alg || 'none')}` };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    return { valid: false, reason: 'token_expired' };
+  }
+  if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 30) {
+    return { valid: false, reason: 'token_not_before' };
+  }
+  const normalizedTokenIss = typeof payload.iss === 'string' ? payload.iss.trim().replace(/\/+$/, '') : '';
+  if (normalizedTokenIss !== params.issuer) {
+    return { valid: false, reason: 'issuer_mismatch' };
+  }
+  if (params.expectedAudience) {
+    const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+    if (!audList.includes(params.expectedAudience)) {
+      return { valid: false, reason: 'audience_mismatch' };
+    }
+  }
+
+  const signedBytes = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+  const sigBytes = base64UrlToUint8Array(parts[2]);
+  const sigCopy = new Uint8Array(sigBytes.byteLength);
+  sigCopy.set(sigBytes);
+
+  const tryVerifyAgainstKeys = async (keys: JsonWebKey[]): Promise<boolean> => {
+    const candidates = header.kid
+      ? keys.filter((k) => (k as JsonWebKey & { kid?: string }).kid === header.kid)
+      : keys;
+    const keysToTry = candidates.length > 0 ? candidates : keys;
+    for (const jwk of keysToTry) {
+      try {
+        const ok = await verifyJwtSignatureWithJwk(header.alg!, jwk, sigCopy.buffer, signedBytes);
+        if (ok) return true;
+      } catch {
+        // Try next key in JWKS
+      }
+    }
+    return false;
+  };
+
+  try {
+    const first = await fetchJwksKeys(params.issuer, params.vzAccountsBinding, params.fetchFn, false);
+    if (await tryVerifyAgainstKeys(first.keys)) {
+      return { valid: true, payload, viaBinding: first.viaBinding };
+    }
+
+    // Automatic 1-time JWKS refresh retry on key rotation (when cached keys missed kid or rotated)
+    if (first.fromCache) {
+      const refreshed = await fetchJwksKeys(params.issuer, params.vzAccountsBinding, params.fetchFn, true);
+      if (await tryVerifyAgainstKeys(refreshed.keys)) {
+        return { valid: true, payload, viaBinding: refreshed.viaBinding };
+      }
+    }
+    return { valid: false, reason: 'signature_invalid' };
+  } catch (err) {
+    return { valid: false, reason: `jwks_error:${err instanceof Error ? err.message : 'unknown'}` };
+  }
+}
+
+/**
+ * Cryptographically verifies an OIDC `id_token` from Akun VZ (`accounts.vz.gay`) using pure Web Crypto JWKS
+ * with automatic key-rotation refresh retry and constant-time `nonce` comparison.
+ */
+export async function verifyVzAccountsIdToken(
+  idToken: string,
+  options: Pick<AuthVerifyOptions, 'accountsIssuer' | 'auth0Domain' | 'expectedAudience' | 'auth0Audience' | 'vzAccountsBinding' | 'fetchFn'> & {
+    expectedNonce?: string | null;
+  }
+): Promise<{
+  valid: boolean;
+  sub: string | null;
+  claims?: Record<string, unknown>;
+  viaBinding?: boolean;
+  reason?: string;
+}> {
+  const issuer = normalizeIssuerUrl(options.accountsIssuer || options.auth0Domain);
+  const expectedAudience = (options.expectedAudience || options.auth0Audience || '').trim() || undefined;
+  const verified = await verifyJwtWithJwksRotationRetry(idToken, {
+    issuer,
+    expectedAudience,
+    vzAccountsBinding: options.vzAccountsBinding,
+    fetchFn: options.fetchFn,
+  });
+
+  if (!verified.valid || !verified.payload) {
+    console.warn(`[vzstudio-oidc] id_token verification rejected: reason=${verified.reason || 'invalid'}`);
+    return { valid: false, sub: null, reason: verified.reason || 'invalid' };
+  }
+
+  if (options.expectedNonce) {
+    const tokenNonce = typeof verified.payload.nonce === 'string' ? verified.payload.nonce : '';
+    if (!tokenNonce || !(await timingSafeStringEqual(tokenNonce, options.expectedNonce))) {
+      console.warn('[vzstudio-oidc] id_token verification rejected: reason=nonce_mismatch');
+      return { valid: false, sub: null, reason: 'nonce_mismatch' };
+    }
+  }
+
+  const sub = typeof verified.payload.sub === 'string' && verified.payload.sub.trim() ? verified.payload.sub.trim() : null;
+  return {
+    valid: Boolean(sub),
+    sub,
+    claims: verified.payload,
+    viaBinding: verified.viaBinding,
+    reason: sub ? undefined : 'missing_sub',
+  };
 }
 
 async function fetchUserInfoClaims(
@@ -1334,152 +1524,93 @@ export async function verifyVzAccountsBearerToken(
   const parts = token.split('.');
 
   if (parts.length === 3) {
-    const header = decodeBase64UrlJson<{ alg?: string; kid?: string }>(parts[0]);
-    const payload = decodeBase64UrlJson<{
-      iss?: string;
-      aud?: string | string[];
-      exp?: number;
-      nbf?: number;
-      email?: string;
-      vz_mail?: string;
-      name?: string;
-      sub?: string;
-      [key: string]: unknown;
-    }>(parts[1]);
+    const jwtVerified = await verifyJwtWithJwksRotationRetry(token, {
+      issuer,
+      expectedAudience,
+      vzAccountsBinding: options.vzAccountsBinding,
+      fetchFn: options.fetchFn,
+    });
 
-    if ((header?.alg === 'ES256' || header?.alg === 'RS256') && payload) {
+    if (jwtVerified.valid && jwtVerified.payload) {
+      const payload = jwtVerified.payload;
       const nowSec = Math.floor(Date.now() / 1000);
-      if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
-        return guest;
-      }
-      if (typeof payload.nbf === 'number' && payload.nbf > nowSec + 30) {
-        return guest;
-      }
-      const normalizedTokenIss = typeof payload.iss === 'string' ? payload.iss.trim().replace(/\/+$/, '') : '';
-      if (normalizedTokenIss !== issuer) {
-        return guest;
-      }
-      if (expectedAudience) {
-        const audList = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-        if (!audList.includes(expectedAudience)) {
-          return guest;
+      let mergedClaims: Record<string, unknown> = { ...payload };
+      // Compact Akun VZ access_tokens only contain { iss, sub, aud, scope, iat, exp };
+      // enrich with /oauth/userinfo whenever email, vz_mail, or legacy_sub claims are absent.
+      if (
+        !mergedClaims.email ||
+        !mergedClaims.vz_mail ||
+        (!mergedClaims.legacy_sub && !mergedClaims.legacy_auth0_sub && !mergedClaims.auth0_sub)
+      ) {
+        const enriched = await fetchUserInfoClaims(
+          token,
+          issuer,
+          options.vzAccountsBinding,
+          options.fetchFn
+        );
+        if (enriched) {
+          mergedClaims = { ...mergedClaims, ...enriched.claims };
         }
       }
 
-      try {
-        const { keys, viaBinding } = await fetchJwksKeys(issuer, options.vzAccountsBinding, options.fetchFn);
-        const candidates = header.kid
-          ? keys.filter((k) => (k as JsonWebKey & { kid?: string }).kid === header.kid)
-          : keys;
-        const keysToTry = candidates.length > 0 ? candidates : keys;
+      const subForOverview =
+        typeof mergedClaims.sub === 'string' && mergedClaims.sub.trim()
+          ? mergedClaims.sub.trim()
+          : null;
+      const overview = subForOverview
+        ? await fetchVzAccountsLegacyOverview(subForOverview, issuer, options)
+        : null;
 
-        const signedBytes = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
-        const sigBytes = base64UrlToUint8Array(parts[2]);
-        const sigCopy = new Uint8Array(sigBytes.byteLength);
-        sigCopy.set(sigBytes);
+      const idFields = extractDualIdentityFields(mergedClaims, overview);
+      const isAdmin = evaluateIsAdmin(
+        typeof mergedClaims.email === 'string' ? mergedClaims.email : null,
+        options.adminEmails,
+        mergedClaims,
+        [idFields.vzMail, ...idFields.verifiedEmails]
+      );
 
-        for (const jwk of keysToTry) {
-          try {
-            let valid = false;
-            if (header.alg === 'ES256' && jwk.kty === 'EC') {
-              const cryptoKey = await crypto.subtle.importKey(
-                'jwk',
-                jwk,
-                { name: 'ECDSA', namedCurve: 'P-256' },
-                false,
-                ['verify']
-              );
-              valid = await crypto.subtle.verify(
-                { name: 'ECDSA', hash: 'SHA-256' },
-                cryptoKey,
-                sigCopy.buffer,
-                signedBytes
-              );
-            } else if (header.alg === 'RS256' && jwk.kty === 'RSA') {
-              const cryptoKey = await crypto.subtle.importKey(
-                'jwk',
-                jwk,
-                { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-                false,
-                ['verify']
-              );
-              valid = await crypto.subtle.verify(
-                'RSASSA-PKCS1-v1_5',
-                cryptoKey,
-                sigCopy.buffer,
-                signedBytes
-              );
-            }
+      const verifiedUser: AuthSessionUser = {
+        isAuthenticated: true,
+        isAdmin,
+        role: isAdmin ? 'admin' : 'member',
+        sub: idFields.sub,
+        legacyAuth0Sub: idFields.legacyAuth0Sub,
+        vzMail: idFields.vzMail,
+        username: idFields.username,
+        email: idFields.email,
+        emailVerified: idFields.emailVerified,
+        verifiedEmails: idFields.verifiedEmails,
+        legacyEmails: idFields.legacyEmails,
+        hasLegacyAuth0Link: idFields.hasLegacyAuth0Link,
+        name: idFields.name,
+        provider: 'vzaccounts',
+        authMethod: jwtVerified.viaBinding ? 'vzaccounts-binding' : 'jwt-jwks',
+      };
 
-            if (valid) {
-              let mergedClaims: Record<string, unknown> = { ...payload };
-              // Compact Akun VZ access_tokens only contain { iss, sub, aud, scope, iat, exp };
-              // enrich with /oauth/userinfo whenever email, vz_mail, or legacy_sub claims are absent.
-              if (
-                !mergedClaims.email ||
-                !mergedClaims.vz_mail ||
-                (!mergedClaims.legacy_sub && !mergedClaims.legacy_auth0_sub && !mergedClaims.auth0_sub)
-              ) {
-                const enriched = await fetchUserInfoClaims(
-                  token,
-                  issuer,
-                  options.vzAccountsBinding,
-                  options.fetchFn
-                );
-                if (enriched) {
-                  mergedClaims = { ...mergedClaims, ...enriched.claims };
-                }
-              }
+      const expSec = typeof payload.exp === 'number' ? payload.exp : nowSec + 60;
+      const ttlMs = Math.min(SESSION_CACHE_TTL_MS, Math.max(1000, (expSec - nowSec) * 1000));
+      verifiedSessionCache.set(tokenHash, {
+        expiresAtMs: Date.now() + ttlMs,
+        adminAllowlistKey,
+        user: verifiedUser,
+      });
+      return verifiedUser;
+    }
 
-              const subForOverview =
-                typeof mergedClaims.sub === 'string' && mergedClaims.sub.trim()
-                  ? mergedClaims.sub.trim()
-                  : null;
-              const overview = subForOverview
-                ? await fetchVzAccountsLegacyOverview(subForOverview, issuer, options)
-                : null;
-
-              const idFields = extractDualIdentityFields(mergedClaims, overview);
-              const isAdmin = evaluateIsAdmin(
-                typeof mergedClaims.email === 'string' ? mergedClaims.email : null,
-                options.adminEmails,
-                mergedClaims,
-                [idFields.vzMail, ...idFields.verifiedEmails]
-              );
-
-              const verifiedUser: AuthSessionUser = {
-                isAuthenticated: true,
-                isAdmin,
-                role: isAdmin ? 'admin' : 'member',
-                sub: idFields.sub,
-                legacyAuth0Sub: idFields.legacyAuth0Sub,
-                vzMail: idFields.vzMail,
-                username: idFields.username,
-                email: idFields.email,
-                emailVerified: idFields.emailVerified,
-                verifiedEmails: idFields.verifiedEmails,
-                legacyEmails: idFields.legacyEmails,
-                hasLegacyAuth0Link: idFields.hasLegacyAuth0Link,
-                name: idFields.name,
-                provider: 'vzaccounts',
-                authMethod: viaBinding ? 'vzaccounts-binding' : 'jwt-jwks',
-              };
-
-              const ttlMs = Math.min(SESSION_CACHE_TTL_MS, Math.max(1000, (payload.exp - nowSec) * 1000));
-              verifiedSessionCache.set(tokenHash, {
-                expiresAtMs: Date.now() + ttlMs,
-                adminAllowlistKey,
-                user: verifiedUser,
-              });
-              return verifiedUser;
-            }
-          } catch {
-            // Try next key in JWKS
-          }
-        }
-      } catch {
-        // Fall through to /oauth/userinfo check below
-      }
+    // Hard-reject clearly invalid/expired/wrong-issuer/wrong-audience JWTs without falling back to /userinfo
+    if (
+      jwtVerified.reason === 'token_expired' ||
+      jwtVerified.reason === 'token_not_before' ||
+      jwtVerified.reason === 'issuer_mismatch' ||
+      jwtVerified.reason === 'audience_mismatch' ||
+      jwtVerified.reason?.startsWith('unsupported_alg:')
+    ) {
+      console.warn(`[vzstudio-oidc] bearer JWT rejected: reason=${jwtVerified.reason}`);
+      return guest;
+    }
+    if (jwtVerified.reason === 'signature_invalid') {
+      console.warn('[vzstudio-oidc] bearer JWT signature invalid after JWKS refresh check.');
+      return guest;
     }
   }
 

@@ -1030,10 +1030,15 @@ export async function handleWorkerPhotoRoutes(
         return Response.json({ ok: false, error: 'Format gambar harus PNG, JPG, WebP, AVIF, atau GIF.' }, { status: 400 });
       }
       const mimeType = match[1].toLowerCase();
+      const MAX_PHOTO_UPLOAD_BYTES = 15 * 1024 * 1024;
+      const estimatedBytes = Math.floor((match[2].length * 3) / 4);
+      if (estimatedBytes <= 0 || estimatedBytes > MAX_PHOTO_UPLOAD_BYTES) {
+        return Response.json({ ok: false, error: 'Ukuran gambar maksimal 15 MB.' }, { status: 413 });
+      }
       const binStr = atob(match[2]);
       const bytes = new Uint8Array(binStr.length);
       for (let i = 0; i < binStr.length; i += 1) bytes[i] = binStr.charCodeAt(i);
-      if (bytes.byteLength === 0 || bytes.byteLength > 15 * 1024 * 1024) {
+      if (bytes.byteLength === 0 || bytes.byteLength > MAX_PHOTO_UPLOAD_BYTES) {
         return Response.json({ ok: false, error: 'Ukuran gambar maksimal 15 MB.' }, { status: 413 });
       }
 

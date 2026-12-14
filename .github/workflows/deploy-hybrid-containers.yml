@@ -98,14 +98,47 @@ jobs:
           RG="${AZURE_RESOURCE_GROUP:-rg-vzstudio-hybrid-id}"
           PREFIX="${AZURE_APP_PREFIX:-vzstudio}"
           REV_SUFFIX="r$(date -u +%y%m%d%H%M%S)-${GITHUB_SHA:0:7}"
+
+          supports_revision_suffix() {
+            local app_name="$1"
+            local wp_name
+            wp_name="$(az containerapp show --name "${app_name}" --resource-group "${RG}" --query "properties.workloadProfileName" -o tsv 2>/dev/null || true)"
+            if [[ -n "${wp_name}" && "${wp_name}" != "null" ]]; then
+              return 0
+            fi
+            local env_id
+            env_id="$(az containerapp show --name "${app_name}" --resource-group "${RG}" --query "properties.environmentId" -o tsv 2>/dev/null || true)"
+            if [[ -n "${env_id}" && "${env_id}" != "null" ]]; then
+              local wp_count
+              wp_count="$(az containerapp env show --ids "${env_id}" --query "length(properties.workloadProfiles || \`[]\`)" -o tsv 2>/dev/null || true)"
+              if [[ "${wp_count}" =~ ^[1-9][0-9]*$ ]]; then
+                return 0
+              fi
+            fi
+            return 1
+          }
+
           for pool in media asset; do
-            az containerapp update \
-              --name "${PREFIX}-${pool}" \
-              --resource-group "${RG}" \
-              --image "ghcr.io/${OWNER_LC}/${REPO_LC}-${pool}:${GITHUB_SHA}" \
-              --revision-suffix "${REV_SUFFIX}" \
-              --min-replicas 0 \
-              --output none
+            APP_NAME="${PREFIX}-${pool}"
+            IMAGE_REF="ghcr.io/${OWNER_LC}/${REPO_LC}-${pool}:${GITHUB_SHA}"
+            if supports_revision_suffix "${APP_NAME}"; then
+              az containerapp update \
+                --name "${APP_NAME}" \
+                --resource-group "${RG}" \
+                --image "${IMAGE_REF}" \
+                --revision-suffix "${REV_SUFFIX}" \
+                --set-env-vars "ROLLOUT_REV=${REV_SUFFIX}" \
+                --min-replicas 0 \
+                --output none
+            else
+              az containerapp update \
+                --name "${APP_NAME}" \
+                --resource-group "${RG}" \
+                --image "${IMAGE_REF}" \
+                --set-env-vars "ROLLOUT_REV=${REV_SUFFIX}" \
+                --min-replicas 0 \
+                --output none
+            fi
           done
         env:
           AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}

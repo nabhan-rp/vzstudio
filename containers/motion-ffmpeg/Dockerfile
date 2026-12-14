@@ -223,6 +223,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: 'vzstudio-media',
         container: 'studio-multimedia-ffmpeg',
+        rolloutRev: process.env.ROLLOUT_REV || null,
         binaries: ['ffmpeg', 'ffprobe', 'sox', 'fluidsynth'],
         scaleToZeroReady: true,
       })
@@ -613,8 +614,8 @@ const server = http.createServer(async (req, res) => {
         if (segments.length === 0 && payload.options && payload.options.mediaSplitEnabled) {
           const opts = payload.options;
           const mode = String(opts.mediaSplitMode || 'parts');
-          const probe = await runCmd('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', inputPath]).catch(() => ({ stdout: '60' }));
-          const totalDur = Math.max(1, Number.parseFloat(String(probe.stdout || '60').trim()) || 60);
+          const probeOut = await runCmd('ffprobe', ['-v', 'error', '-show_entries', 'format=duration', '-of', 'default=noprint_wrappers=1:nokey=1', inputPath]).catch(() => '60');
+          const totalDur = Math.max(1, Number.parseFloat(String(typeof probeOut === 'string' ? probeOut : '60').trim()) || 60);
           if (mode === 'ranges' && typeof opts.mediaSplitRanges === 'string' && opts.mediaSplitRanges.trim()) {
             const parseTs = (raw) => {
               const s = String(raw || '').trim();

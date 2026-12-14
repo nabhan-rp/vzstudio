@@ -24,10 +24,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'VZ Convert — Konverter File Multi-Ekstensi & OCR',
-          short_name: 'VZ Convert',
+          name: 'VZ Media Studio — Editor Multimedia, Desain, Mixer & VZ Photo',
+          short_name: 'VZ Studio',
           description:
-            'Konversi 245 ekstensi lintas 12 kategori dengan Mode Offline eksklusif PWA, PDF Studio, OCR 6 bahasa, dan 4-Tier Cloud Containers di convert.vz.gay.',
+            'Ruang kerja kreatif multi-track video, desain vektor, audio mixer DAW, kolaborasi langsung, dan galeri VZ Photo di studio.vz.gay & photo.vz.gay.',
           theme_color: '#2563EB',
           background_color: '#0B0D11',
           display: 'standalone',
@@ -36,7 +36,7 @@ export default defineConfig(() => {
           scope: '/',
           orientation: 'any',
           lang: 'id',
-          categories: ['productivity', 'utilities', 'developer tools'],
+          categories: ['productivity', 'photo', 'entertainment', 'utilities'],
           icons: [
             {
               src: '/pwa-192x192.png',
@@ -65,24 +65,24 @@ export default defineConfig(() => {
           ],
           shortcuts: [
             {
-              name: 'Konverter File (245 Format)',
-              short_name: 'Konverter',
-              description: 'Buka ruang kerja konversi file utama & Mode Offline PWA',
-              url: '/',
+              name: 'Multimedia Studio',
+              short_name: 'Multimedia',
+              description: 'Buka timeline video & audio multi-track di studio.vz.gay/multimedia',
+              url: '/multimedia',
               icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
             },
             {
-              name: 'PDF Studio & OCR',
-              short_name: 'PDF Studio',
-              description: 'Gabung, pisah, putar, dan beri watermark PDF secara offline',
-              url: '/pdf-studio',
+              name: 'Design Studio',
+              short_name: 'Desain',
+              description: 'Buka kanvas desain grafis & tata letak di studio.vz.gay/design',
+              url: '/design',
               icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
             },
             {
-              name: 'Inspektor Paket .vz*',
-              short_name: 'Paket .vz*',
-              description: 'Inspeksi dan ekstrak paket VZ Open Package v2.0.0 secara offline',
-              url: '/vz-package',
+              name: 'Audio Mixer DAW',
+              short_name: 'Mixer Audio',
+              description: 'Buka DAW multitrack & rekaman audio di studio.vz.gay/mixer',
+              url: '/mixer',
               icons: [{src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png'}],
             },
           ],
@@ -95,7 +95,19 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,webmanifest}'],
           globIgnores: ['**/assets/aistudio/**'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/s\//, /^\/llms/, /^\/llvm/, /^\/humans\.txt$/, /^\/robots\.txt$/, /^\/sitemap\.xml$/],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/auth\//,
+            /^\/internal\//,
+            /^\/s\//,
+            /^\/p\//,
+            /^\/o\//,
+            /^\/llms/,
+            /^\/llvm/,
+            /^\/humans\.txt$/,
+            /^\/robots\.txt$/,
+            /^\/sitemap\.xml$/,
+          ],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
@@ -128,8 +140,7 @@ export default defineConfig(() => {
           ],
         },
         devOptions: {
-          enabled: true,
-          type: 'module',
+          enabled: false,
         },
       }),
       // Copies src/assets into dist/ so root-relative URLs like

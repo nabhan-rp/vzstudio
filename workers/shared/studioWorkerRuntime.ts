@@ -69,6 +69,7 @@ import {
   unsealPkceTransactionCookieValue,
   verifyMutationCsrfGuard,
   verifyVzAccountsBearerToken,
+  verifyVzAccountsIdToken,
   type AuthSurfaceScope,
   type VzServiceBindingFetcher,
 } from '../../src/utils/vzAuthVerify';
@@ -102,6 +103,7 @@ export interface StudioWorkerEnv extends D1ShardBindingsEnv {
   APP_URL?: string;
   VZ_ACCOUNTS_ISSUER?: string;
   VZ_OIDC_CLIENT_ID?: string;
+  VZACCOUNTS_CLIENT_SECRET?: string;
   VZ_MYACCOUNT_URL?: string;
   AUTH_SURFACE?: string;
   AUTH_COOKIE_NAME?: string;
@@ -224,13 +226,18 @@ async function exchangeAuthCodeViaVzAccounts(params: {
 }> {
   const issuer = getWorkerIssuer(params.env);
   const clientId = getWorkerClientId(params.env);
-  const formBody = new URLSearchParams({
+  const formParams = new URLSearchParams({
     grant_type: 'authorization_code',
     code: params.code,
     client_id: clientId,
     redirect_uri: params.redirectUri,
     code_verifier: params.codeVerifier,
-  }).toString();
+  });
+  const optionalClientSecret = (params.env.VZACCOUNTS_CLIENT_SECRET || '').trim();
+  if (optionalClientSecret) {
+    formParams.set('client_secret', optionalClientSecret);
+  }
+  const formBody = formParams.toString();
 
   const tokenReqInit: RequestInit = {
     method: 'POST',
@@ -285,10 +292,23 @@ async function exchangeAuthCodeViaVzAccounts(params: {
     return { ok: false, status: 502, error: 'Respons token Akun VZ tidak lengkap.', viaBinding };
   }
 
-  if (idToken && params.expectedNonce) {
-    const idClaims = decodeJwtPayloadRaw(idToken);
-    if (idClaims && typeof idClaims.nonce === 'string' && idClaims.nonce !== params.expectedNonce) {
-      return { ok: false, status: 400, error: 'nonce_mismatch: Token identitas tidak cocok.', viaBinding };
+  if (idToken) {
+    const idCheck = await verifyVzAccountsIdToken(idToken, {
+      accountsIssuer: issuer,
+      expectedAudience: clientId,
+      vzAccountsBinding: params.env.VZACCOUNTS,
+      expectedNonce: params.expectedNonce || null,
+    });
+    if (!idCheck.valid) {
+      return {
+        ok: false,
+        status: idCheck.reason === 'nonce_mismatch' ? 400 : 401,
+        error:
+          idCheck.reason === 'nonce_mismatch'
+            ? 'nonce_mismatch: Token identitas tidak cocok.'
+            : `Verifikasi tanda tangan id_token Akun VZ gagal (${idCheck.reason || 'invalid'}).`,
+        viaBinding,
+      };
     }
   }
 
@@ -576,7 +596,15 @@ export async function handleWorkerAuthAndInternalRoutes(
     });
 
     if (!verifiedUser.isAuthenticated || !verifiedUser.sub) {
-      return redirectWithError('Verifikasi tanda tangan ES256 JWKS Akun VZ gagal.');
+      return redirectWithError('Verifikasi tanda tangan JWKS Akun VZ gagal.');
+    }
+
+    if (exchanged.idToken && exchanged.accessToken) {
+      const idClaims = decodeJwtPayloadRaw(exchanged.idToken);
+      const idSub = typeof idClaims?.sub === 'string' ? idClaims.sub.trim() : '';
+      if (idSub && idSub !== verifiedUser.sub) {
+        return redirectWithError('Identitas sub pada access_token dan id_token tidak cocok.');
+      }
     }
 
     // Non-fatal: notify vzdashboard over Service Binding so myaccount.vz.gay sees this connected app
@@ -670,7 +698,15 @@ export async function handleWorkerAuthAndInternalRoutes(
       allowLocalDevFallback: false,
     });
     if (!verifiedUser.isAuthenticated || !verifiedUser.sub) {
-      return Response.json({ ok: false, error: 'Verifikasi ES256 JWKS gagal.' }, { status: 401 });
+      return Response.json({ ok: false, error: 'Verifikasi JWKS Akun VZ gagal.' }, { status: 401 });
+    }
+
+    if (exchanged.idToken && exchanged.accessToken) {
+      const idClaims = decodeJwtPayloadRaw(exchanged.idToken);
+      const idSub = typeof idClaims?.sub === 'string' ? idClaims.sub.trim() : '';
+      if (idSub && idSub !== verifiedUser.sub) {
+        return Response.json({ ok: false, error: 'Identitas sub pada token tidak konsisten.' }, { status: 401 });
+      }
     }
 
     const [dashboardProfile] = await Promise.all([
@@ -961,18 +997,61 @@ export async function handleHeadlessMediaRequest(
     if (!env.MEDIA_TEMP_R2) {
       return Response.json({ ok: false, error: 'Temporary media bucket unavailable' }, { status: 503 });
     }
+    const MAX_TEMP_UPLOAD_BYTES = 25 * 1024 * 1024;
     const contentType = request.headers.get('Content-Type') || 'application/octet-stream';
-    const rawBytes = await request.arrayBuffer();
-    if (rawBytes.byteLength === 0 || rawBytes.byteLength > 25 * 1024 * 1024) {
+    const rawContentLength = request.headers.get('Content-Length');
+    const parsedLength = rawContentLength !== null ? Number.parseInt(rawContentLength, 10) : Number.NaN;
+
+    if (Number.isFinite(parsedLength) && (parsedLength <= 0 || parsedLength > MAX_TEMP_UPLOAD_BYTES)) {
       return Response.json({ ok: false, error: 'Payload must be between 1 byte and 25 MB' }, { status: 413 });
     }
+
     const token = crypto.randomUUID().replace(/-/g, '').slice(0, 18);
     if (!isSafeToken(token)) {
       return Response.json({ ok: false, error: 'Token generation failed' }, { status: 500 });
     }
-    await env.MEDIA_TEMP_R2.put(`temp/${token}`, rawBytes, {
-      httpMetadata: { contentType },
-    });
+
+    // Zero-copy streaming upload directly to R2 when Content-Length is known & valid (avoids 128 MB Worker RAM spikes)
+    if (request.body && Number.isFinite(parsedLength) && parsedLength > 0 && parsedLength <= MAX_TEMP_UPLOAD_BYTES) {
+      await env.MEDIA_TEMP_R2.put(`temp/${token}`, request.body, {
+        httpMetadata: { contentType },
+      });
+    } else if (request.body) {
+      // Bounded chunk reader fallback for chunked uploads without Content-Length
+      const reader = request.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let totalBytes = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_TEMP_UPLOAD_BYTES) {
+            await reader.cancel().catch(() => {});
+            return Response.json({ ok: false, error: 'Payload must be between 1 byte and 25 MB' }, { status: 413 });
+          }
+          chunks.push(value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      if (totalBytes === 0) {
+        return Response.json({ ok: false, error: 'Payload must be between 1 byte and 25 MB' }, { status: 413 });
+      }
+      const combined = new Uint8Array(totalBytes);
+      let offset = 0;
+      for (const chunk of chunks) {
+        combined.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      await env.MEDIA_TEMP_R2.put(`temp/${token}`, combined, {
+        httpMetadata: { contentType },
+      });
+    } else {
+      return Response.json({ ok: false, error: 'Payload must be between 1 byte and 25 MB' }, { status: 413 });
+    }
+
     const ttlSec = Math.max(300, Number(env.TEMP_RETENTION_SECONDS || 10800));
     const r2CdnBase = (env.R2_CDN_URL || 'https://studio.vz.cdn.jajanserver.biz.id').replace(/\/+$/, '');
     return Response.json(

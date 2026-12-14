@@ -95,11 +95,27 @@ function timingSafeEqualStr(a, b) {
   return crypto.timingSafeEqual(ha, hb) && a.length === b.length;
 }
 
+function isPrivateHost(hostname) {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.local') || h.endsWith('.internal') || h === '::1' || h === '0.0.0.0') {
+    return true;
+  }
+  if (h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd') || h.startsWith('::ffff:')) return true;
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (m) {
+    const [a, b] = [Number(m[1]), Number(m[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168)) {
+      return true;
+    }
+  }
+  return /^(0x[0-9a-f]+|\d+)$/i.test(h);
+}
+
 function isAllowedR2PresignedUrl(raw) {
   if (!raw || typeof raw !== 'string') return false;
   try {
     const u = new URL(raw);
-    if (u.protocol !== 'https:' || u.username || u.password) return false;
+    if (u.protocol !== 'https:' || u.username || u.password || isPrivateHost(u.hostname)) return false;
     const host = u.hostname.toLowerCase();
     if (host.endsWith('.r2.cloudflarestorage.com')) return true;
     if ((host === 'vz.gay' || host.endsWith('.vz.gay')) && u.pathname === '/api/v1/internal/r2-stream') return true;
@@ -183,6 +199,21 @@ async function uploadOutputFileToR2Stream(outputUrl, outputPath, outputBytes) {
       redirect: 'error',
     });
     if (!completeRes.ok) throw new Error(`R2 output multipart complete failed: HTTP ${completeRes.status}`);
+  } catch (err) {
+    try {
+      const abortUrl = new URL(outputUrl);
+      abortUrl.searchParams.set('action', 'abort');
+      abortUrl.searchParams.set('uploadId', uploadId);
+      await fetch(abortUrl.toString(), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ uploadId }),
+        redirect: 'error',
+      });
+    } catch {
+      // ignore abort cleanup failure
+    }
+    throw err;
   } finally {
     await fh.close();
   }
@@ -229,6 +260,7 @@ const server = http.createServer(async (req, res) => {
         ok: true,
         service: 'vzstudio-asset',
         container: 'studio-design-photo-raw',
+        rolloutRev: process.env.ROLLOUT_REV || null,
         binaries: [
           'convert',
           'heif-convert',
